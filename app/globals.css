@@ -1,0 +1,389 @@
+:root {
+  --background: #f5f4ef;
+  --panel: #ffffff;
+  --panel-strong: #edf4ef;
+  --text: #17211a;
+  --muted: #637064;
+  --line: #d9ded6;
+  --accent: #16784f;
+  --accent-strong: #0f5f3d;
+  --danger: #a33a32;
+  --shadow: 0 18px 50px rgba(24, 35, 27, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--background);
+  color: var(--text);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.planner-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding: 32px;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  z-index: 2;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.brand-mark {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  background:
+    linear-gradient(135deg, transparent 45%, rgba(255, 255, 255, 0.56) 45% 55%, transparent 55%),
+    linear-gradient(145deg, #16784f, #d99f2b);
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 1.45rem;
+  line-height: 1.1;
+}
+
+.brand-row p {
+  margin-top: 5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.prompt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+label {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+textarea {
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+  color: var(--text);
+  background: #fbfbf8;
+  line-height: 1.5;
+}
+
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(22, 120, 79, 0.16);
+  outline: none;
+}
+
+button {
+  min-height: 46px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 18px;
+  color: white;
+  background: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.status,
+.loading-card,
+.result-block {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px;
+  background: #fbfbf8;
+}
+
+.status.error {
+  border-color: rgba(163, 58, 50, 0.35);
+  color: var(--danger);
+  background: #fff5f3;
+  line-height: 1.45;
+}
+
+.loading-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 3px solid rgba(22, 120, 79, 0.18);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: spin 0.9s linear infinite;
+}
+
+.result-block {
+  min-height: 120px;
+}
+
+.result-block:empty {
+  display: none;
+}
+
+.result-block h2 {
+  font-size: 1.05rem;
+  margin-bottom: 10px;
+}
+
+.file-path {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.stat-item {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  background: #ffffff;
+}
+
+.stat-item span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.stat-item strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 1rem;
+}
+
+.download-button {
+  width: 100%;
+  margin-bottom: 12px;
+  background: #244b73;
+}
+
+.download-button:hover:not(:disabled) {
+  background: #183a5b;
+}
+
+ul {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.nearby-section {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.nearby-section h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.nearby-section p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.place-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.place-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.place-list strong,
+.place-list span {
+  display: block;
+}
+
+.place-list strong {
+  color: var(--text);
+  font-size: 0.92rem;
+}
+
+.place-list span {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.place-dot {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  margin-top: 4px;
+  border-radius: 999px;
+}
+
+.place-dot.refuge {
+  background: #244b73;
+}
+
+.place-dot.camping {
+  background: #9a6b16;
+}
+
+.map-panel {
+  position: relative;
+  min-width: 0;
+  min-height: 100vh;
+}
+
+.route-map,
+.map-placeholder {
+  width: 100%;
+  height: 100%;
+  min-height: 100vh;
+}
+
+.map-placeholder {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--panel-strong);
+}
+
+.map-overlay {
+  position: absolute;
+  top: 18px;
+  left: 96px;
+  z-index: 500;
+  max-width: min(340px, calc(100% - 114px));
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--muted);
+  box-shadow: 0 8px 28px rgba(24, 35, 27, 0.14);
+  line-height: 1.4;
+  font-size: 0.95rem;
+}
+
+.leaflet-container {
+  font: inherit;
+}
+
+.waypoint-marker {
+  width: 18px;
+  height: 18px;
+  border: 3px solid #ffffff;
+  border-radius: 999px;
+  background: #d99f2b;
+  box-shadow: 0 2px 10px rgba(24, 35, 27, 0.28);
+}
+
+.place-marker {
+  width: 16px;
+  height: 16px;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  box-shadow: 0 2px 9px rgba(24, 35, 27, 0.3);
+}
+
+.place-marker.refuge {
+  background: #244b73;
+}
+
+.place-marker.camping {
+  background: #9a6b16;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 860px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .planner-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 22px;
+  }
+
+  .map-panel,
+  .route-map,
+  .map-placeholder {
+    min-height: 58vh;
+  }
+
+  .map-overlay {
+    top: 86px;
+    left: 18px;
+    max-width: calc(100% - 36px);
+  }
+}
