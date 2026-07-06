@@ -1,7 +1,7 @@
 "use client";
 
 import { divIcon, LatLngBoundsExpression, LeafletEvent, Marker as LeafletMarker } from "leaflet";
-import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import { useEffect, useMemo } from "react";
 
 type TrackPoint = {
@@ -27,20 +27,26 @@ type RouteMapProps = {
   points: TrackPoint[];
   waypoints: Waypoint[];
   nearbyPlaces: NearbyPlace[];
-  isLoading: boolean;
+  hoverPoint: TrackPoint | null;
   hoveredWaypointIndex: number | null;
+  onMapClick: (point: TrackPoint) => void;
   onWaypointHover?: (index: number | null) => void;
-  onWaypointMove?: (index: number, point: TrackPoint) => void;
+  onWaypointMove: (index: number, point: TrackPoint) => void;
+  onWaypointDelete: (index: number) => void;
+  isLoading: boolean;
 };
 
 const fallbackCenter: [number, number] = [45.9237, 6.8694];
 
-function waypointIcon(isHighlighted: boolean) {
+function waypointMarkerIcon(index: number, total: number, isHighlighted: boolean) {
+  const label = index === 0 ? "A" : index === total - 1 ? "B" : String(index);
+  const role = index === 0 ? "start" : index === total - 1 ? "finish" : "via";
+
   return divIcon({
-    className: `waypoint-marker${isHighlighted ? " is-highlighted" : ""}`,
-    html: "",
-    iconSize: isHighlighted ? [24, 24] : [18, 18],
-    iconAnchor: isHighlighted ? [12, 12] : [9, 9]
+    className: `waypoint-marker ${role}${isHighlighted ? " highlighted" : ""}`,
+    html: `<span>${label}</span>`,
+    iconSize: isHighlighted ? [34, 34] : [28, 28],
+    iconAnchor: isHighlighted ? [17, 17] : [14, 14]
   });
 }
 
@@ -62,10 +68,13 @@ export default function RouteMap({
   points,
   waypoints,
   nearbyPlaces,
-  isLoading,
+  hoverPoint,
   hoveredWaypointIndex,
+  onMapClick,
   onWaypointHover,
-  onWaypointMove
+  onWaypointMove,
+  onWaypointDelete,
+  isLoading
 }: RouteMapProps) {
   const positions = useMemo(() => points.map((point) => [point.lat, point.lon] as [number, number]), [points]);
 
@@ -77,26 +86,48 @@ export default function RouteMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <FitRoute positions={positions} />
+        <MapClickHandler enabled={points.length > 0} onMapClick={onMapClick} />
         {positions.length > 0 ? (
           <Polyline pathOptions={{ color: "#16784f", weight: 5, opacity: 0.88 }} positions={positions} />
         ) : null}
+        {hoverPoint ? (
+          <CircleMarker
+            center={[hoverPoint.lat, hoverPoint.lon]}
+            radius={7}
+            pathOptions={{ color: "#ffffff", fillColor: "#0f5f3d", fillOpacity: 1, weight: 3 }}
+          />
+        ) : null}
         {waypoints.map((waypoint, index) => (
           <Marker
-            draggable={Boolean(onWaypointMove)}
+            draggable={!isLoading}
             eventHandlers={{
               dragend: (event: LeafletEvent) => {
                 const marker = event.target as LeafletMarker;
                 const position = marker.getLatLng();
-                onWaypointMove?.(index, { lat: position.lat, lon: position.lng, ele: waypoint.ele });
+                onWaypointMove(index, { lat: position.lat, lon: position.lng, ele: waypoint.ele });
               },
               mouseout: () => onWaypointHover?.(null),
               mouseover: () => onWaypointHover?.(index)
             }}
-            icon={waypointIcon(hoveredWaypointIndex === index)}
+            icon={waypointMarkerIcon(index, waypoints.length, hoveredWaypointIndex === index)}
             key={`${waypoint.name}-${waypoint.lat}-${waypoint.lon}-${index}`}
             position={[waypoint.lat, waypoint.lon]}
+            zIndexOffset={hoveredWaypointIndex === index ? 1200 : 800}
           >
-            <Popup>{waypoint.name}</Popup>
+            <Popup>
+              <strong>{waypoint.name}</strong>
+              <br />
+              {waypoint.lat.toFixed(5)}, {waypoint.lon.toFixed(5)}
+              <br />
+              <button
+                className="map-popup-button"
+                type="button"
+                onClick={() => onWaypointDelete(index)}
+                disabled={isLoading || waypoints.length <= 2}
+              >
+                Delete waypoint
+              </button>
+            </Popup>
           </Marker>
         ))}
         {nearbyPlaces.map((place) => (
@@ -121,48 +152,25 @@ export default function RouteMap({
             ? `${positions.length} track points and ${nearbyPlaces.length} outdoor places rendered.`
             : "Enter a hiking prompt with a start location to preview the GPX route."}
       </div>
-      <ElevationGraph points={points} />
     </div>
   );
 }
 
-function ElevationGraph({ points }: { points: TrackPoint[] }) {
-  const samples = useMemo(() => {
-    const elevated = points.filter((point) => typeof point.ele === "number") as Array<TrackPoint & { ele: number }>;
-    if (elevated.length < 2) return [];
+function MapClickHandler({
+  enabled,
+  onMapClick
+}: {
+  enabled: boolean;
+  onMapClick: (point: TrackPoint) => void;
+}) {
+  useMapEvents({
+    click(event) {
+      if (!enabled) return;
+      onMapClick({ lat: event.latlng.lat, lon: event.latlng.lng });
+    }
+  });
 
-    const min = Math.min(...elevated.map((point) => point.ele));
-    const max = Math.max(...elevated.map((point) => point.ele));
-    const range = Math.max(1, max - min);
-
-    return elevated.map((point, index) => {
-      const x = elevated.length === 1 ? 0 : (index / (elevated.length - 1)) * 100;
-      const y = 100 - ((point.ele - min) / range) * 82 - 9;
-      return { x, y, ele: point.ele };
-    });
-  }, [points]);
-
-  if (samples.length < 2) return null;
-
-  const line = samples.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(" ");
-  const area = `0,100 ${line} 100,100`;
-  const minEle = Math.min(...samples.map((point) => point.ele));
-  const maxEle = Math.max(...samples.map((point) => point.ele));
-
-  return (
-    <div className="elevation-overlay" aria-label="Elevation profile">
-      <div className="elevation-meta">
-        <span>Elevation</span>
-        <strong>
-          {Math.round(minEle)}-{Math.round(maxEle)} m
-        </strong>
-      </div>
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <polygon points={area} />
-        <polyline points={line} />
-      </svg>
-    </div>
-  );
+  return null;
 }
 
 function FitRoute({ positions }: { positions: [number, number][] }) {

@@ -50,10 +50,29 @@ type ItineraryResponse = {
   modelName: string;
 };
 
+type HikingIntent = {
+  mode: "single_day" | "multi_day";
+  request: string;
+  region?: string;
+  start?: string;
+  end?: string;
+  days?: number;
+  nights?: number;
+  distanceKm?: number;
+  loop: boolean;
+  lodging?: "refuge" | "camping" | "either";
+  mustVisit?: string;
+  difficulty?: "easy" | "moderate" | "hard";
+};
+
 const traceModelName = "OpenRouteService foot-hiking";
 
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as { prompt?: string; route?: ItineraryResponse; waypoints?: Waypoint[] } | null;
+  const body = (await request.json().catch(() => null)) as {
+    prompt?: string;
+    route?: ItineraryResponse;
+    waypoints?: Waypoint[];
+  } | null;
   const prompt = body?.prompt?.trim();
 
   if (body?.route && body.waypoints) {
@@ -73,12 +92,10 @@ export async function POST(request: Request) {
 
   try {
     await client.connect(transport);
+    const toolRequest = await buildPromptToolRequest(client, prompt);
     const result = await client.callTool({
-      name: "create_hiking_gpx",
-      arguments: {
-        request: prompt,
-        outputDir: path.join(process.cwd(), "output")
-      }
+      name: toolRequest.toolName,
+      arguments: toolRequest.arguments
     });
 
     const text = extractText(result.content);
@@ -185,6 +202,18 @@ async function rebuildRouteFromWaypoints(route: ItineraryResponse, waypoints: Wa
   };
 }
 
+async function buildPromptToolRequest(client: Client, prompt: string): Promise<{ toolName: string; arguments: Record<string, unknown> }> {
+  const intentResult = await client.callTool({
+    name: "interpret_hiking_prompt",
+    arguments: { request: prompt }
+  });
+  const intent = parseIntent(extractText(intentResult.content), prompt);
+  return {
+    toolName: intent.mode === "multi_day" ? "plan_multi_day_hike" : "create_hiking_gpx",
+    arguments: buildToolArguments(intent)
+  };
+}
+
 function extractText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
@@ -193,6 +222,56 @@ function extractText(content: unknown): string {
     })
     .map((item) => item.text)
     .join("\n");
+}
+
+function parseIntent(text: string, prompt: string): HikingIntent {
+  const parsed = JSON.parse(text) as Partial<HikingIntent>;
+  const hasMultiDayDuration =
+    (parsed.days !== undefined && parsed.days >= 2) ||
+    (parsed.nights !== undefined && parsed.nights >= 1);
+
+  return {
+    mode: hasMultiDayDuration ? "multi_day" : "single_day",
+    request: prompt,
+    region: parsed.region,
+    start: parsed.start,
+    end: parsed.end,
+    days: parsed.days,
+    nights: parsed.nights,
+    distanceKm: parsed.distanceKm !== undefined && parsed.distanceKm > 0 ? parsed.distanceKm : undefined,
+    loop: Boolean(parsed.loop),
+    lodging: parsed.lodging,
+    mustVisit: parsed.mustVisit,
+    difficulty: parsed.difficulty
+  };
+}
+
+function buildToolArguments(intent: HikingIntent): Record<string, unknown> {
+  const outputDir = path.join(process.cwd(), "output");
+  if (intent.mode === "multi_day") {
+    return removeUndefined({
+      request: intent.request,
+      region: intent.region,
+      days: intent.days,
+      nights: intent.nights,
+      lodging: intent.lodging,
+      mustVisit: intent.mustVisit,
+      loop: intent.loop,
+      outputDir
+    });
+  }
+
+  return removeUndefined({
+    request: intent.request,
+    start: intent.start ?? intent.region,
+    end: intent.end,
+    distanceKm: intent.distanceKm,
+    outputDir
+  });
+}
+
+function removeUndefined(value: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
 }
 
 function extractFilePath(text: string): string | undefined {
