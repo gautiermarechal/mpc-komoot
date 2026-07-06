@@ -1,7 +1,7 @@
 "use client";
 
-import { divIcon, LatLngBoundsExpression } from "leaflet";
-import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import { divIcon, LatLngBoundsExpression, Marker as LeafletMarker } from "leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import { useEffect, useMemo } from "react";
 
 type TrackPoint = {
@@ -27,16 +27,27 @@ type RouteMapProps = {
   points: TrackPoint[];
   waypoints: Waypoint[];
   nearbyPlaces: NearbyPlace[];
+  hoverPoint: TrackPoint | null;
+  hoveredWaypointIndex: number | null;
+  onMapClick: (point: TrackPoint) => void;
+  onWaypointMove: (index: number, point: TrackPoint) => void;
+  onWaypointDelete: (index: number) => void;
   isLoading: boolean;
 };
 
 const fallbackCenter: [number, number] = [45.9237, 6.8694];
-const waypointIcon = divIcon({
-  className: "waypoint-marker",
-  html: "",
-  iconSize: [18, 18],
-  iconAnchor: [9, 9]
-});
+
+function waypointMarkerIcon(index: number, total: number, isHighlighted: boolean) {
+  const label = index === 0 ? "A" : index === total - 1 ? "B" : String(index);
+  const role = index === 0 ? "start" : index === total - 1 ? "finish" : "via";
+
+  return divIcon({
+    className: `waypoint-marker ${role}${isHighlighted ? " highlighted" : ""}`,
+    html: `<span>${label}</span>`,
+    iconSize: isHighlighted ? [34, 34] : [28, 28],
+    iconAnchor: isHighlighted ? [17, 17] : [14, 14]
+  });
+}
 
 const refugeIcon = divIcon({
   className: "place-marker refuge",
@@ -52,7 +63,17 @@ const campingIcon = divIcon({
   iconAnchor: [8, 8]
 });
 
-export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }: RouteMapProps) {
+export default function RouteMap({
+  points,
+  waypoints,
+  nearbyPlaces,
+  hoverPoint,
+  hoveredWaypointIndex,
+  onMapClick,
+  onWaypointMove,
+  onWaypointDelete,
+  isLoading
+}: RouteMapProps) {
   const positions = useMemo(() => points.map((point) => [point.lat, point.lon] as [number, number]), [points]);
 
   return (
@@ -63,16 +84,46 @@ export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }:
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
         <FitRoute positions={positions} />
+        <MapClickHandler enabled={points.length > 0} onMapClick={onMapClick} />
         {positions.length > 0 ? (
           <Polyline pathOptions={{ color: "#16784f", weight: 5, opacity: 0.88 }} positions={positions} />
         ) : null}
+        {hoverPoint ? (
+          <CircleMarker
+            center={[hoverPoint.lat, hoverPoint.lon]}
+            radius={7}
+            pathOptions={{ color: "#ffffff", fillColor: "#0f5f3d", fillOpacity: 1, weight: 3 }}
+          />
+        ) : null}
         {waypoints.map((waypoint, index) => (
           <Marker
-            icon={waypointIcon}
+            draggable={!isLoading}
+            eventHandlers={{
+              dragend(event) {
+                const marker = event.target as LeafletMarker;
+                const latLng = marker.getLatLng();
+                onWaypointMove(index, { lat: latLng.lat, lon: latLng.lng });
+              }
+            }}
+            icon={waypointMarkerIcon(index, waypoints.length, hoveredWaypointIndex === index)}
             key={`${waypoint.name}-${waypoint.lat}-${waypoint.lon}-${index}`}
             position={[waypoint.lat, waypoint.lon]}
+            zIndexOffset={hoveredWaypointIndex === index ? 1200 : 800}
           >
-            <Popup>{waypoint.name}</Popup>
+            <Popup>
+              <strong>{waypoint.name}</strong>
+              <br />
+              {waypoint.lat.toFixed(5)}, {waypoint.lon.toFixed(5)}
+              <br />
+              <button
+                className="map-popup-button"
+                type="button"
+                onClick={() => onWaypointDelete(index)}
+                disabled={isLoading || waypoints.length <= 2}
+              >
+                Delete waypoint
+              </button>
+            </Popup>
           </Marker>
         ))}
         {nearbyPlaces.map((place) => (
@@ -99,6 +150,23 @@ export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }:
       </div>
     </div>
   );
+}
+
+function MapClickHandler({
+  enabled,
+  onMapClick
+}: {
+  enabled: boolean;
+  onMapClick: (point: TrackPoint) => void;
+}) {
+  useMapEvents({
+    click(event) {
+      if (!enabled) return;
+      onMapClick({ lat: event.latlng.lat, lon: event.latlng.lng });
+    }
+  });
+
+  return null;
 }
 
 function FitRoute({ positions }: { positions: [number, number][] }) {
