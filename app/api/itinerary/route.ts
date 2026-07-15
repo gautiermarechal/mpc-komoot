@@ -37,9 +37,28 @@ type McpTextContent = {
   text: string;
 };
 
+type ItineraryResponse = {
+  name: string;
+  message: string;
+  filePath: string;
+  downloadFileName: string;
+  gpx: string;
+  stats: ItineraryStats;
+  nearbyPlaces: NearbyPlace[];
+  points: TrackPoint[];
+  waypoints: Waypoint[];
+  modelName: string;
+};
+
+const traceModelName = "OpenRouteService foot-hiking";
+
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as { prompt?: string } | null;
+  const body = (await request.json().catch(() => null)) as { prompt?: string; route?: ItineraryResponse; waypoints?: Waypoint[] } | null;
   const prompt = body?.prompt?.trim();
+
+  if (body?.route && body.waypoints) {
+    return NextResponse.json(await rebuildRouteFromWaypoints(body.route, body.waypoints));
+  }
 
   if (!prompt) {
     return NextResponse.json({ error: "Enter a hiking prompt first." }, { status: 400 });
@@ -84,6 +103,7 @@ export async function POST(request: Request) {
       gpx,
       stats,
       nearbyPlaces,
+      modelName: traceModelName,
       ...parsed
     });
   } catch (error) {
@@ -99,6 +119,70 @@ export async function POST(request: Request) {
   } finally {
     await client.close().catch(() => undefined);
   }
+}
+
+async function rebuildRouteFromWaypoints(route: ItineraryResponse, waypoints: Waypoint[]): Promise<ItineraryResponse> {
+  if (waypoints.length === 0) {
+    return {
+      ...route,
+      points: [],
+      waypoints,
+      nearbyPlaces: [],
+      gpx: renderGpx(route.name, [], waypoints),
+      stats: { ...route.stats, distanceKm: 0, elevationGainM: undefined, elevationLossM: undefined, source: "edited draft" },
+      message: updateMessageStats(route.message, 0, "edited draft", undefined, undefined)
+    };
+  }
+
+  const apiKey = process.env.OPENROUTESERVICE_API_KEY;
+  let points: TrackPoint[];
+  let distanceKm: number;
+  let elevationGainM: number | undefined;
+  let elevationLossM: number | undefined;
+  let source = "edited draft";
+
+  if (apiKey && waypoints.length > 1) {
+    try {
+      const routed = await fetchOpenRouteServiceRoute(waypoints, apiKey);
+      points = routed.points;
+      distanceKm = routed.distanceKm;
+      elevationGainM = routed.ascentM ?? estimateElevationGain(points);
+      elevationLossM = routed.descentM ?? estimateElevationLoss(points);
+      source = routed.usedRadiusMeters
+        ? `openrouteservice edited, ${routed.usedRadiusMeters} m snapping`
+        : "openrouteservice edited";
+    } catch {
+      points = buildTrackFromWaypoints(waypoints);
+      distanceKm = estimateDistanceKm(points);
+      elevationGainM = estimateElevationGain(points);
+      elevationLossM = estimateElevationLoss(points);
+    }
+  } else {
+    points = buildTrackFromWaypoints(waypoints);
+    distanceKm = estimateDistanceKm(points);
+    elevationGainM = estimateElevationGain(points);
+    elevationLossM = estimateElevationLoss(points);
+  }
+
+  const gpx = renderGpx(route.name, points, waypoints);
+  const nearbyPlaces = await findNearbyOutdoorPlaces(points).catch(() => route.nearbyPlaces);
+
+  return {
+    ...route,
+    gpx,
+    message: updateMessageStats(route.message, distanceKm, source, elevationGainM, elevationLossM),
+    stats: {
+      ...route.stats,
+      distanceKm,
+      elevationGainM,
+      elevationLossM,
+      source
+    },
+    nearbyPlaces,
+    points,
+    waypoints,
+    modelName: traceModelName
+  };
 }
 
 function extractText(content: unknown): string {
@@ -151,6 +235,161 @@ function parseStats(message: string, points: TrackPoint[]): ItineraryStats {
   };
 }
 
+async function fetchOpenRouteServiceRoute(waypoints: TrackPoint[], apiKey: string): Promise<{
+  points: TrackPoint[];
+  distanceKm: number;
+  ascentM?: number;
+  descentM?: number;
+  usedRadiusMeters?: number;
+}> {
+  const attempts = [undefined, 1000, 2500, 5000];
+  let lastError: string | undefined;
+
+  for (const radiusMeters of attempts) {
+    const response = await fetch("https://api.openrouteservice.org/v2/directions/foot-hiking/geojson", {
+      method: "POST",
+      headers: {
+        Authorization: apiKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        coordinates: waypoints.map((point) => [point.lon, point.lat]),
+        elevation: true,
+        instructions: false,
+        ...(radiusMeters ? { radiuses: waypoints.map(() => radiusMeters) } : {})
+      })
+    });
+
+    if (!response.ok) {
+      lastError = `routing HTTP ${response.status}: ${await response.text()}`;
+      continue;
+    }
+
+    const data = (await response.json()) as {
+      features?: Array<{
+        geometry?: { coordinates?: Array<[number, number, number?]> };
+        properties?: {
+          summary?: { distance?: number; ascent?: number; descent?: number };
+        };
+      }>;
+    };
+    const feature = data.features?.[0];
+    const coordinates = feature?.geometry?.coordinates;
+    if (!feature || !coordinates?.length) {
+      lastError = "routing response did not include coordinates";
+      continue;
+    }
+
+    return {
+      points: coordinates.map(([lon, lat, ele]) => ({ lon, lat, ele })),
+      distanceKm: (feature.properties?.summary?.distance ?? estimateDistanceKm(coordinates.map(([lon, lat]) => ({ lon, lat })))) / 1000,
+      ascentM: feature.properties?.summary?.ascent,
+      descentM: feature.properties?.summary?.descent,
+      usedRadiusMeters: radiusMeters
+    };
+  }
+
+  throw new Error(lastError ?? "routing failed");
+}
+
+function buildTrackFromWaypoints(waypoints: Waypoint[]): TrackPoint[] {
+  if (waypoints.length < 2) return waypoints;
+
+  const points: TrackPoint[] = [];
+  for (let index = 0; index < waypoints.length - 1; index += 1) {
+    const start = waypoints[index];
+    const end = waypoints[index + 1];
+    const segmentDistanceKm = haversineKm(start, end);
+    const steps = Math.max(1, Math.ceil(segmentDistanceKm * 12));
+
+    if (index === 0) points.push(start);
+    for (let step = 1; step <= steps; step += 1) {
+      const ratio = step / steps;
+      points.push({
+        lat: interpolate(start.lat, end.lat, ratio),
+        lon: interpolate(start.lon, end.lon, ratio),
+        ele:
+          start.ele !== undefined && end.ele !== undefined
+            ? interpolate(start.ele, end.ele, ratio)
+            : undefined
+      });
+    }
+  }
+
+  return points;
+}
+
+function renderGpx(name: string, points: TrackPoint[], waypoints: Waypoint[]): string {
+  const trackPoints = points
+    .map((point) => {
+      const elevation = point.ele !== undefined ? `\n        <ele>${escapeXml(point.ele.toFixed(1))}</ele>` : "";
+      return `      <trkpt lat="${point.lat.toFixed(7)}" lon="${point.lon.toFixed(7)}">${elevation}\n      </trkpt>`;
+    })
+    .join("\n");
+  const waypointXml = waypoints
+    .map((waypoint) => {
+      return `  <wpt lat="${waypoint.lat.toFixed(7)}" lon="${waypoint.lon.toFixed(7)}">\n    <name>${escapeXml(waypoint.name)}</name>\n  </wpt>`;
+    })
+    .join("\n");
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="mcp-komoot-gpx" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <name>${escapeXml(name)}</name>
+    <desc>Edited in mcp-komoot-gpx.</desc>
+    <time>${new Date().toISOString()}</time>
+  </metadata>
+${waypointXml}
+  <trk>
+    <name>${escapeXml(name)}</name>
+    <type>hiking</type>
+    <trkseg>
+${trackPoints}
+    </trkseg>
+  </trk>
+</gpx>
+`;
+}
+
+function updateMessageStats(
+  message: string,
+  distanceKm: number,
+  source: string,
+  elevationGainM: number | undefined,
+  elevationLossM: number | undefined
+): string {
+  const replacements = new Map([
+    ["Distance", `Distance: ${distanceKm.toFixed(1)} km`],
+    ["Ascent", elevationGainM === undefined ? undefined : `Ascent: ${Math.round(elevationGainM)} m`],
+    ["Descent", elevationLossM === undefined ? undefined : `Descent: ${Math.round(elevationLossM)} m`],
+    ["Source", `Source: ${source}`]
+  ]);
+  const seen = new Set<string>();
+  const nextLines = message.split("\n").map((line) => {
+    for (const [label, replacement] of replacements) {
+      if (new RegExp(`^${label}:`, "i").test(line)) {
+        seen.add(label);
+        return replacement ?? line;
+      }
+    }
+    return line;
+  });
+
+  for (const [label, replacement] of replacements) {
+    if (replacement && !seen.has(label)) nextLines.push(replacement);
+  }
+
+  return nextLines.join("\n");
+}
+
+function estimateDistanceKm(points: TrackPoint[]): number {
+  let distance = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    distance += haversineKm(points[index - 1], points[index]);
+  }
+  return distance;
+}
+
 function numberFromMessage(message: string, pattern: RegExp): number | undefined {
   const match = message.match(pattern);
   if (!match?.[1]) return undefined;
@@ -178,6 +417,26 @@ function estimateElevationLoss(points: TrackPoint[]): number | undefined {
     loss += Math.max(0, elevations[index - 1] - elevations[index]);
   }
   return loss;
+}
+
+function haversineKm(a: TrackPoint, b: TrackPoint): number {
+  const radiusKm = 6371;
+  const dLat = toRadians(b.lat - a.lat);
+  const dLon = toRadians(b.lon - a.lon);
+  const lat1 = toRadians(a.lat);
+  const lat2 = toRadians(b.lat);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 2 * radiusKm * Math.asin(Math.sqrt(h));
+}
+
+function interpolate(start: number, end: number, ratio: number): number {
+  return start + (end - start) * ratio;
+}
+
+function toRadians(value: number): number {
+  return (value * Math.PI) / 180;
 }
 
 async function findNearbyOutdoorPlaces(points: TrackPoint[]): Promise<NearbyPlace[]> {
@@ -266,6 +525,15 @@ function expandedBoundingBox(points: TrackPoint[], paddingDegrees: number): stri
 function classifyOutdoorPlace(tags: Record<string, string>): NearbyPlace["type"] {
   if (tags.tourism === "camp_site" || tags.camp_site === "basic" || tags.tents === "yes") return "camping";
   return "refuge";
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
 }
 
 function unescapeXml(value: string): string {

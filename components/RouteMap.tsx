@@ -1,6 +1,6 @@
 "use client";
 
-import { divIcon, LatLngBoundsExpression } from "leaflet";
+import { divIcon, LatLngBoundsExpression, LeafletEvent, Marker as LeafletMarker } from "leaflet";
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
 import { useEffect, useMemo } from "react";
 
@@ -28,15 +28,21 @@ type RouteMapProps = {
   waypoints: Waypoint[];
   nearbyPlaces: NearbyPlace[];
   isLoading: boolean;
+  hoveredWaypointIndex: number | null;
+  onWaypointHover?: (index: number | null) => void;
+  onWaypointMove?: (index: number, point: TrackPoint) => void;
 };
 
 const fallbackCenter: [number, number] = [45.9237, 6.8694];
-const waypointIcon = divIcon({
-  className: "waypoint-marker",
-  html: "",
-  iconSize: [18, 18],
-  iconAnchor: [9, 9]
-});
+
+function waypointIcon(isHighlighted: boolean) {
+  return divIcon({
+    className: `waypoint-marker${isHighlighted ? " is-highlighted" : ""}`,
+    html: "",
+    iconSize: isHighlighted ? [24, 24] : [18, 18],
+    iconAnchor: isHighlighted ? [12, 12] : [9, 9]
+  });
+}
 
 const refugeIcon = divIcon({
   className: "place-marker refuge",
@@ -52,7 +58,15 @@ const campingIcon = divIcon({
   iconAnchor: [8, 8]
 });
 
-export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }: RouteMapProps) {
+export default function RouteMap({
+  points,
+  waypoints,
+  nearbyPlaces,
+  isLoading,
+  hoveredWaypointIndex,
+  onWaypointHover,
+  onWaypointMove
+}: RouteMapProps) {
   const positions = useMemo(() => points.map((point) => [point.lat, point.lon] as [number, number]), [points]);
 
   return (
@@ -68,7 +82,17 @@ export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }:
         ) : null}
         {waypoints.map((waypoint, index) => (
           <Marker
-            icon={waypointIcon}
+            draggable={Boolean(onWaypointMove)}
+            eventHandlers={{
+              dragend: (event: LeafletEvent) => {
+                const marker = event.target as LeafletMarker;
+                const position = marker.getLatLng();
+                onWaypointMove?.(index, { lat: position.lat, lon: position.lng, ele: waypoint.ele });
+              },
+              mouseout: () => onWaypointHover?.(null),
+              mouseover: () => onWaypointHover?.(index)
+            }}
+            icon={waypointIcon(hoveredWaypointIndex === index)}
             key={`${waypoint.name}-${waypoint.lat}-${waypoint.lon}-${index}`}
             position={[waypoint.lat, waypoint.lon]}
           >
@@ -97,6 +121,46 @@ export default function RouteMap({ points, waypoints, nearbyPlaces, isLoading }:
             ? `${positions.length} track points and ${nearbyPlaces.length} outdoor places rendered.`
             : "Enter a hiking prompt with a start location to preview the GPX route."}
       </div>
+      <ElevationGraph points={points} />
+    </div>
+  );
+}
+
+function ElevationGraph({ points }: { points: TrackPoint[] }) {
+  const samples = useMemo(() => {
+    const elevated = points.filter((point) => typeof point.ele === "number") as Array<TrackPoint & { ele: number }>;
+    if (elevated.length < 2) return [];
+
+    const min = Math.min(...elevated.map((point) => point.ele));
+    const max = Math.max(...elevated.map((point) => point.ele));
+    const range = Math.max(1, max - min);
+
+    return elevated.map((point, index) => {
+      const x = elevated.length === 1 ? 0 : (index / (elevated.length - 1)) * 100;
+      const y = 100 - ((point.ele - min) / range) * 82 - 9;
+      return { x, y, ele: point.ele };
+    });
+  }, [points]);
+
+  if (samples.length < 2) return null;
+
+  const line = samples.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(" ");
+  const area = `0,100 ${line} 100,100`;
+  const minEle = Math.min(...samples.map((point) => point.ele));
+  const maxEle = Math.max(...samples.map((point) => point.ele));
+
+  return (
+    <div className="elevation-overlay" aria-label="Elevation profile">
+      <div className="elevation-meta">
+        <span>Elevation</span>
+        <strong>
+          {Math.round(minEle)}-{Math.round(maxEle)} m
+        </strong>
+      </div>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <polygon points={area} />
+        <polyline points={line} />
+      </svg>
     </div>
   );
 }

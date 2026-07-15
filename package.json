@@ -17,6 +17,9 @@
     "typecheck": "tsc -p tsconfig.mcp.json --noEmit"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
     "@modelcontextprotocol/sdk": "^1.17.5",
     "leaflet": "^1.9.4",
     "next": "^16.2.10",

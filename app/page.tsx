@@ -1,5 +1,22 @@
 "use client";
 
+import {
+  closestCenter,
+  DndContext,
+  DragEndEvent,
+  DragStartEvent,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import dynamic from "next/dynamic";
 import { FormEvent, useMemo, useState } from "react";
 
@@ -44,15 +61,22 @@ type ItineraryResult = {
   nearbyPlaces: NearbyPlace[];
   points: TrackPoint[];
   waypoints: Waypoint[];
+  modelName?: string;
 };
 
 const defaultPrompt = "Create an 8 km loop hike from 45.9237,6.8694 with viewpoints";
+const fallbackModelName = "OpenRouteService foot-hiking";
 
 export default function Home() {
   const [prompt, setPrompt] = useState(defaultPrompt);
   const [result, setResult] = useState<ItineraryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [loadingState, setLoadingState] = useState<"idle" | "generating" | "rerouting">("idle");
+  const [activeWaypointIndex, setActiveWaypointIndex] = useState<number | null>(null);
+  const [hoveredWaypointIndex, setHoveredWaypointIndex] = useState<number | null>(null);
+
+  const isLoading = loadingState !== "idle";
+  const modelName = result?.modelName ?? fallbackModelName;
 
   const summary = useMemo(() => {
     if (!result) return null;
@@ -63,7 +87,7 @@ export default function Home() {
 
   async function submitPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setIsLoading(true);
+    setLoadingState("generating");
     setError(null);
 
     try {
@@ -79,10 +103,11 @@ export default function Home() {
       }
 
       setResult(payload as ItineraryResult);
+      setActiveWaypointIndex(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not create that itinerary.");
     } finally {
-      setIsLoading(false);
+      setLoadingState("idle");
     }
   }
 
@@ -98,6 +123,51 @@ export default function Home() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+  }
+
+  async function updateWaypoints(nextWaypoints: Waypoint[]) {
+    if (!result) return;
+
+    setLoadingState("rerouting");
+    setError(null);
+
+    try {
+      const response = await fetch("/api/itinerary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ route: result, waypoints: nextWaypoints })
+      });
+      const payload = (await response.json()) as ItineraryResult | { error?: string };
+
+      if (!response.ok) {
+        throw new Error("error" in payload && payload.error ? payload.error : "Could not recalculate the itinerary.");
+      }
+
+      setResult(payload as ItineraryResult);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not recalculate the itinerary.");
+    } finally {
+      setLoadingState("idle");
+    }
+  }
+
+  function moveWaypoint(fromIndex: number, toIndex: number) {
+    if (!result || fromIndex === toIndex) return;
+
+    const nextWaypoints = [...result.waypoints];
+    const [moved] = nextWaypoints.splice(fromIndex, 1);
+    nextWaypoints.splice(toIndex, 0, moved);
+    void updateWaypoints(nextWaypoints);
+  }
+
+  function updateWaypointPosition(index: number, point: TrackPoint) {
+    if (!result) return;
+
+    void updateWaypoints(
+      result.waypoints.map((waypoint, waypointIndex) =>
+        waypointIndex === index ? { ...waypoint, lat: point.lat, lon: point.lon, ele: point.ele } : waypoint
+      )
+    );
   }
 
   return (
@@ -121,7 +191,7 @@ export default function Home() {
             rows={5}
           />
           <button type="submit" disabled={isLoading || prompt.trim().length < 5}>
-            {isLoading ? "Creating GPX..." : "Create GPX"}
+            {loadingState === "generating" ? "Model thinking..." : loadingState === "rerouting" ? "Rerouting..." : "Create GPX"}
           </button>
         </form>
 
@@ -129,9 +199,16 @@ export default function Home() {
 
         <div className="result-block" aria-live="polite">
           {isLoading ? (
-            <div className="loading-card">
+            <div className={`loading-card ${loadingState}`}>
               <div className="spinner" aria-hidden="true" />
-              <span>Routing the hike and writing the GPX file</span>
+              <div>
+                <strong>{loadingState === "generating" ? "Model thinking" : "Recalculating route"}</strong>
+                <span>
+                  {loadingState === "generating"
+                    ? `${modelName} is generating the trace.`
+                    : `${modelName} is snapping the edited waypoints back to hiking trails.`}
+                </span>
+              </div>
             </div>
           ) : null}
 
@@ -148,6 +225,15 @@ export default function Home() {
                 Download GPX
               </button>
               <p className="file-path">{result.filePath}</p>
+              <WaypointEditor
+                activeIndex={activeWaypointIndex}
+                hoveredIndex={hoveredWaypointIndex}
+                onDragEnd={() => setActiveWaypointIndex(null)}
+                onDragStart={setActiveWaypointIndex}
+                onHover={setHoveredWaypointIndex}
+                onMove={moveWaypoint}
+                waypoints={result.waypoints}
+              />
               {summary ? (
                 <ul>
                   {summary.map((line) => (
@@ -167,9 +253,121 @@ export default function Home() {
           waypoints={result?.waypoints ?? []}
           nearbyPlaces={result?.nearbyPlaces ?? []}
           isLoading={isLoading}
+          hoveredWaypointIndex={hoveredWaypointIndex}
+          onWaypointHover={setHoveredWaypointIndex}
+          onWaypointMove={updateWaypointPosition}
         />
       </section>
     </main>
+  );
+}
+
+function WaypointEditor({
+  activeIndex,
+  hoveredIndex,
+  onDragEnd,
+  onDragStart,
+  onHover,
+  onMove,
+  waypoints
+}: {
+  activeIndex: number | null;
+  hoveredIndex: number | null;
+  onDragEnd: () => void;
+  onDragStart: (index: number) => void;
+  onHover: (index: number | null) => void;
+  onMove: (sourceIndex: number, targetIndex: number) => void;
+  waypoints: Waypoint[];
+}) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+  const waypointIds = useMemo(() => waypoints.map((waypoint, index) => waypointId(waypoint, index)), [waypoints]);
+
+  if (waypoints.length === 0) return null;
+
+  function handleDragStart(event: DragStartEvent) {
+    const index = waypointIds.indexOf(String(event.active.id));
+    if (index >= 0) onDragStart(index);
+  }
+
+  function handleDragEnd(event: DragEndEvent) {
+    const sourceIndex = waypointIds.indexOf(String(event.active.id));
+    const targetIndex = event.over ? waypointIds.indexOf(String(event.over.id)) : -1;
+    onDragEnd();
+    if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex !== targetIndex) onMove(sourceIndex, targetIndex);
+  }
+
+  return (
+    <div className="waypoint-editor">
+      <h3>Waypoints</h3>
+      <DndContext
+        collisionDetection={closestCenter}
+        onDragCancel={onDragEnd}
+        onDragEnd={handleDragEnd}
+        onDragStart={handleDragStart}
+        sensors={sensors}
+      >
+        <SortableContext items={waypointIds} strategy={verticalListSortingStrategy}>
+          <ol className="waypoint-list">
+            {waypoints.map((waypoint, index) => (
+              <SortableWaypoint
+                id={waypointIds[index]}
+                index={index}
+                isActive={activeIndex === index}
+                isHovered={hoveredIndex === index}
+                key={waypointIds[index]}
+                onHover={onHover}
+                waypoint={waypoint}
+              />
+            ))}
+          </ol>
+        </SortableContext>
+      </DndContext>
+    </div>
+  );
+}
+
+function SortableWaypoint({
+  id,
+  index,
+  isActive,
+  isHovered,
+  onHover,
+  waypoint
+}: {
+  id: string;
+  index: number;
+  isActive: boolean;
+  isHovered: boolean;
+  onHover: (index: number | null) => void;
+  waypoint: Waypoint;
+}) {
+  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id });
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition
+  };
+
+  return (
+    <li
+      className={[isActive ? "is-dragging" : "", isHovered ? "is-hovered" : ""].filter(Boolean).join(" ") || undefined}
+      onBlur={() => onHover(null)}
+      onFocus={() => onHover(index)}
+      onMouseEnter={() => onHover(index)}
+      onMouseLeave={() => onHover(null)}
+      ref={setNodeRef}
+      style={style}
+    >
+      <button className="waypoint-handle" type="button" aria-label={`Move ${waypoint.name}`} {...attributes} {...listeners} />
+      <div>
+        <strong>{waypoint.name}</strong>
+        <span>
+          {waypoint.lat.toFixed(5)}, {waypoint.lon.toFixed(5)}
+        </span>
+      </div>
+    </li>
   );
 }
 
@@ -217,4 +415,8 @@ function formatKm(value: number | undefined): string {
 
 function formatMeters(value: number | undefined): string {
   return value === undefined ? "n/a" : `${Math.round(value)} m`;
+}
+
+function waypointId(waypoint: Waypoint, index: number): string {
+  return `${index}:${waypoint.name}:${waypoint.lat.toFixed(7)}:${waypoint.lon.toFixed(7)}`;
 }
