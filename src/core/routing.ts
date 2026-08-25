@@ -32,6 +32,7 @@ export async function fetchRoute(
 
     if (!response.ok) {
       lastError = `routing HTTP ${response.status}: ${await response.text()}`;
+      if ([401, 403, 429].includes(response.status)) break;
       continue;
     }
 

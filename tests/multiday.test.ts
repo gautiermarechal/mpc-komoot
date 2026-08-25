@@ -89,6 +89,12 @@ describe("planMultiDayItinerary", () => {
       planMultiDayItinerary(intentFixture({ region: undefined, start: undefined }), env)
     ).rejects.toThrow(/region/);
   });
+
+  it("caps multi-day plans at 7 days", async () => {
+    await expect(planMultiDayItinerary(intentFixture({ days: 10 }), env)).rejects.toThrow(
+      /capped at 7/
+    );
+  });
 });
 
 describe("scoring", () => {

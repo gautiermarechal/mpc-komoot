@@ -59,12 +59,15 @@ Client config:
       "args": ["/absolute/path/to/MCP Komoot/dist/server.js"],
       "env": {
         "OPENROUTESERVICE_API_KEY": "your-key",
-        "OPENROUTER_API_KEY": "your-key"
+        "OPENROUTER_API_KEY": "your-key",
+        "ITINERARY_DATA_DIR": "/absolute/path/to/MCP Komoot/data/itineraries"
       }
     }
   }
 }
 ```
+
+Set ITINERARY_DATA_DIR if you want agents to share the web app's saved itineraries; without it, a server launched by an MCP client stores under ~/.trace/. Pass absolute outputDir values to the tools.
 
 Tools:
 

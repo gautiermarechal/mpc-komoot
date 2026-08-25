@@ -99,6 +99,17 @@ describe("generateItinerary", () => {
     expect(fetchRoute).not.toHaveBeenCalled();
   });
 
+  it("does not warn when the routed loop is close to the requested distance", async () => {
+    const result = await generateItinerary({ prompt: "8 km running loop from Chamonix", env });
+    expect(result.warnings.join(" ")).not.toMatch(/against the requested/);
+  });
+
+  it("warns when the routed loop distance deviates sharply from the request", async () => {
+    vi.mocked(fetchRoute).mockResolvedValue({ ...leg, distanceKm: 16.6 });
+    const result = await generateItinerary({ prompt: "8 km running loop from Chamonix", env });
+    expect(result.warnings.join(" ")).toMatch(/16.6 km against the requested 8 km/);
+  });
+
   it("fails without a start location", async () => {
     vi.mocked(interpretPrompt).mockResolvedValue(
       intentFixture({ start: undefined, region: undefined })

@@ -42,6 +42,11 @@ export async function planMultiDayItinerary(
   }
 
   const days = intent.days ?? (intent.nights !== undefined ? intent.nights + 1 : 3);
+  if (days > 7) {
+    throw new Error(
+      `Multi-day plans are capped at 7 days (got ${days}). Ask for a shorter trip or split it into stages.`
+    );
+  }
   const lodging = intent.lodging ?? "either";
   const warnings: string[] = [];
   if (intent.activity === "running") {

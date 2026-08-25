@@ -108,6 +108,14 @@ async function planSingleDay(
       `Needed an expanded ${leg.usedRadiusMeters} m snapping radius to reach a routable path.`
     );
   }
+  if (loop && intent.distanceKm !== undefined) {
+    const deviation = Math.abs(leg.distanceKm - intent.distanceKm) / intent.distanceKm;
+    if (deviation > 0.4) {
+      warnings.push(
+        `The routed loop is ${leg.distanceKm.toFixed(1)} km against the requested ${intent.distanceKm} km — trail networks rarely match the geometric target. Edit waypoints or regenerate to adjust.`
+      );
+    }
+  }
 
   const waypoints: Waypoint[] = coords.map((coordinate, index) => ({
     ...coordinate,

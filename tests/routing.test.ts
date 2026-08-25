@@ -79,6 +79,17 @@ describe("fetchRoute", () => {
       fetchRoute([{ lat: 45.92, lon: 6.87 }], "hiking", "test-key")
     ).rejects.toThrow(/HTTP 500/);
   });
+
+  it("does not retry on auth or rate-limit failures", async () => {
+    const failure = { ok: false, status: 429, text: async () => "rate limited" };
+    const fetchMock = vi.fn().mockResolvedValue(failure);
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchRoute([{ lat: 45.92, lon: 6.87 }], "hiking", "test-key")
+    ).rejects.toThrow(/HTTP 429/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("buildLoopWaypoints", () => {
