@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { extractJson, interpretPrompt, normalizeIntent } from "../src/core/interpret";
+
+const intentJson = JSON.stringify({
+  mode: "single_day",
+  activity: "running",
+  start: "Chamonix",
+  distanceKm: 10,
+  loop: true
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("interpretPrompt", () => {
+  it("uses OpenRouter when OPENROUTER_API_KEY is set", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        choices: [{ message: { content: "```json\n" + intentJson + "\n```" } }]
+      })
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const intent = await interpretPrompt("10 km running loop from Chamonix", {
+      OPENROUTER_API_KEY: "or-key"
+    } as NodeJS.ProcessEnv);
+
+    expect(String(fetchMock.mock.calls[0][0])).toContain("openrouter.ai");
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.model).toBe("meta-llama/llama-3.3-70b-instruct:free");
+    expect(intent.activity).toBe("running");
+    expect(intent.start).toBe("Chamonix");
+    expect(intent.loop).toBe(true);
+  });
+
+  it("falls back to Ollama when OpenRouter fails", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 402, text: async () => "quota" })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ response: intentJson }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const intent = await interpretPrompt("10 km running loop from Chamonix", {
+      OPENROUTER_API_KEY: "or-key"
+    } as NodeJS.ProcessEnv);
+
+    expect(String(fetchMock.mock.calls[1][0])).toContain("127.0.0.1:11434");
+    expect(intent.activity).toBe("running");
+  });
+
+  it("uses Ollama directly when no OpenRouter key is set", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, json: async () => ({ response: intentJson }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await interpretPrompt("10 km running loop from Chamonix", {} as NodeJS.ProcessEnv);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/generate");
+  });
+
+  it("throws a setup message when every provider fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("ECONNREFUSED")));
+
+    await expect(
+      interpretPrompt("10 km loop", {} as NodeJS.ProcessEnv)
+    ).rejects.toThrow(/OPENROUTER_API_KEY|Ollama/);
+  });
+});
+
+describe("normalizeIntent", () => {
+  it("forces multi_day when days or nights are present", () => {
+    const intent = normalizeIntent({ mode: "single_day", days: 3 }, "3 days in Mercantour");
+    expect(intent.mode).toBe("multi_day");
+    expect(intent.days).toBe(3);
+  });
+
+  it("defaults activity to hiking and loop to false", () => {
+    const intent = normalizeIntent({}, "somewhere nice");
+    expect(intent.activity).toBe("hiking");
+    expect(intent.loop).toBe(false);
+    expect(intent.request).toBe("somewhere nice");
+  });
+
+  it("drops invalid values instead of failing", () => {
+    const intent = normalizeIntent(
+      { distanceKm: -4, lodging: "hotel", difficulty: "extreme", viaPoints: "not-an-array" },
+      "prompt"
+    );
+    expect(intent.distanceKm).toBeUndefined();
+    expect(intent.lodging).toBeUndefined();
+    expect(intent.difficulty).toBeUndefined();
+    expect(intent.viaPoints).toBeUndefined();
+  });
+});
+
+describe("extractJson", () => {
+  it("parses fenced and prefixed JSON", () => {
+    expect(extractJson('Here you go:\n```json\n{"a":1}\n```')).toEqual({ a: 1 });
+  });
+
+  it("throws when there is no JSON object", () => {
+    expect(() => extractJson("sorry, no")).toThrow(/no JSON object/);
+  });
+});
