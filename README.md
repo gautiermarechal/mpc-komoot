@@ -1,153 +1,91 @@
-# MCP Komoot GPX
+# Trace — AI hiking & running itineraries
 
-MCP server that creates hiking GPX files from natural-language itinerary requests.
+Describe a hike or a run in plain language; get a routed trace on a map with
+distance, elevation gain/loss, and an elevation profile. Edit the route by
+dragging waypoints on the map or reordering them in the sidebar, save
+itineraries, and download them as GPX files (Komoot-compatible). The same
+engine is exposed as an MCP server so any agent (Claude, Codex, …) can
+generate itineraries too.
 
-The first version focuses on a safe Komoot workflow:
-
-1. The user describes the hike they want.
-2. The MCP server creates a GPX file.
-3. The user imports that GPX into Komoot.
-
-Direct Komoot account writes are intentionally out of scope for now.
+Everything runs on free services: OpenRouteService (routing + geocoding),
+Overpass/OpenStreetMap (refuges and campsites for multi-day plans), and a free
+LLM for prompt understanding — OpenRouter's free tier or a local Ollama model.
 
 ## Setup
 
 ```bash
 npm install
-npm run build
-```
-
-For real hiking routes, set an OpenRouteService key:
-
-```bash
-export OPENROUTESERVICE_API_KEY="your-key"
-```
-
-Or create a local env file:
-
-```bash
 cp .env.example .env.local
 ```
 
-Then edit `.env.local`:
+Edit `.env.local`:
+
+1. `OPENROUTESERVICE_API_KEY` — required. Free key at openrouteservice.org.
+2. One free LLM:
+   - `OPENROUTER_API_KEY` (free key at openrouter.ai; default model
+     `meta-llama/llama-3.3-70b-instruct:free`), **or**
+   - a local [Ollama](https://ollama.com) with `ollama pull qwen2.5:7b-instruct`.
+
+Restart the dev server after changing env vars.
+
+## Web app
 
 ```bash
-OPENROUTESERVICE_API_KEY="your-key"
+npm run dev
 ```
 
-Restart `npm run dev` after changing the key. Next.js only loads environment variables when the dev server starts.
+Open http://localhost:3000. Example prompts:
 
-Without an API key, the server can still create GPX drafts from explicit coordinates, but they are simple geometric drafts rather than routed hiking paths.
+> A 12 km trail run loop from Chamonix with a big climb
+> Hike from Refuge des Merveilles to Refuge de Nice
+> 3 days in Mercantour sleeping in refuges
 
-## Optional Local AI
+Multi-day prompts plan refuge-to-refuge stages automatically. Saved
+itineraries are JSON files in `data/itineraries/`.
 
-The server includes an `interpret_hiking_prompt` tool that normalizes messy natural-language prompts into structured JSON before routing.
-
-By default, it tries a local Ollama prompt interpreter first, then falls back to deterministic parsing if Ollama is unavailable or returns invalid JSON. The default interpreter model is `qwen2.5:7b-instruct`, which is a better fit for compact structured intent extraction than a general chat model.
+## MCP server
 
 ```bash
-PROMPT_INTERPRETER_MODEL="qwen2.5:7b-instruct"
-OLLAMA_BASE_URL="http://127.0.0.1:11434"
+npm run build:mcp
 ```
 
-`OLLAMA_MODEL` is still supported as a backwards-compatible alias. To disable local LLM interpretation entirely, set:
-
-```bash
-DISABLE_LOCAL_LLM="true"
-```
-
-The model is only used to interpret intent. Geocoding, routing, refuge/camping lookup, scoring, and GPX generation remain deterministic.
-
-To require the local model and disable deterministic fallback, set:
-
-```bash
-REQUIRE_LOCAL_LLM="true"
-```
-
-In that mode, route generation fails if Ollama is not running or does not return valid intent JSON.
-
-## Run
-
-```bash
-npm run start
-```
-
-## MCP Client Config
-
-Example:
+Client config:
 
 ```json
 {
   "mcpServers": {
-    "komoot-gpx": {
+    "trace": {
       "command": "node",
       "args": ["/absolute/path/to/MCP Komoot/dist/server.js"],
       "env": {
-        "OPENROUTESERVICE_API_KEY": "your-key"
+        "OPENROUTESERVICE_API_KEY": "your-key",
+        "OPENROUTER_API_KEY": "your-key"
       }
     }
   }
 }
 ```
 
-## Tool
+Tools:
 
-### `interpret_hiking_prompt`
+| Tool | Purpose |
+|---|---|
+| `generate_itinerary` | Prompt → routed itinerary; saves it and writes a GPX file |
+| `list_itineraries` | List saved itineraries |
+| `get_itinerary` | Stats, day summaries, waypoints for one itinerary |
+| `export_gpx` | Write a saved itinerary to a GPX file |
+| `delete_itinerary` | Remove a saved itinerary |
 
-Normalizes a hiking prompt into structured JSON.
+## Development
 
-Example:
-
-> Create a 2 days one night loop passing in refuge des merveilles in Mercantour
-
-Returns intent like:
-
-```json
-{
-  "mode": "multi_day",
-  "activity": "hiking",
-  "region": "Mercantour",
-  "days": 2,
-  "nights": 1,
-  "loop": true,
-  "lodging": "refuge",
-  "mustVisit": "refuge des merveilles"
-}
+```bash
+npm test           # vitest unit suite (no network — external APIs are mocked)
+npm run typecheck  # tsc over src/ and tests/
+npm run build      # MCP bundle + Next.js production build
+node scripts/mcp-smoke.mjs  # stdio smoke check against dist/server.js
 ```
 
-### `create_hiking_gpx`
+## Future work
 
-Creates a GPX file for a hiking itinerary.
-
-Input fields:
-
-- `request`: Natural-language hiking request.
-- `start`: Optional start place or `lat,lon`.
-- `end`: Optional end place or `lat,lon`.
-- `distanceKm`: Optional target distance.
-- `routeName`: Optional GPX title.
-- `outputDir`: Optional output directory.
-
-Example request:
-
-> Create a 12 km loop hike from Chamonix with moderate elevation and nice viewpoints.
-
-### `plan_multi_day_hike`
-
-Creates a multi-day hiking GPX from a broad regional prompt.
-
-Input fields:
-
-- `request`: Natural-language multi-day request.
-- `region`: Optional region override.
-- `days`: Optional number of hiking days.
-- `nights`: Optional number of nights.
-- `lodging`: Optional `refuge`, `camping`, or `either`.
-- `routeName`: Optional GPX title.
-- `outputDir`: Optional output directory.
-
-Example request:
-
-> I need to hike in Mercantour for 3 days 2 nights
-
-The planner finds OpenStreetMap refuge, shelter, hut, campsite, and bivouac-style anchors around the region, routes day-by-day with OpenRouteService, and writes one GPX with one track per day.
+- Push itineraries directly to Garmin Connect / Coros / Strava.
+- GPX import and re-editing.
