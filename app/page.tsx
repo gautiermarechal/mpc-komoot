@@ -38,6 +38,7 @@ export default function Home() {
   const [loading, setLoading] = useState<LoadingState>("idle");
   const [error, setError] = useState<string | null>(null);
   const rerouteTimer = useRef<number | undefined>(undefined);
+  const rerouteSeq = useRef(0);
 
   const isBusy = loading !== "idle";
 
@@ -70,6 +71,7 @@ export default function Home() {
 
   async function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    cancelPendingReroute();
     setLoading("generating");
     setError(null);
     try {
@@ -121,10 +123,20 @@ export default function Home() {
     [current]
   );
 
+  function cancelPendingReroute() {
+    rerouteSeq.current += 1;
+    if (rerouteTimer.current !== undefined) {
+      window.clearTimeout(rerouteTimer.current);
+      rerouteTimer.current = undefined;
+    }
+  }
+
   function updateWaypoints(nextWaypoints: Waypoint[]) {
     setWaypoints(nextWaypoints);
     if (rerouteTimer.current !== undefined) window.clearTimeout(rerouteTimer.current);
+    const seq = rerouteSeq.current;
     rerouteTimer.current = window.setTimeout(() => {
+      if (seq !== rerouteSeq.current) return;
       void reroute(nextWaypoints);
     }, 600);
   }
@@ -176,6 +188,7 @@ export default function Home() {
   }
 
   async function handleLoadSaved(id: string) {
+    cancelPendingReroute();
     setError(null);
     try {
       const response = await fetch(`/api/itineraries/${id}`);

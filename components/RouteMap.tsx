@@ -92,7 +92,7 @@ export default function RouteMap({
       ) : null}
       {waypoints.map((waypoint, index) => (
         <Marker
-          key={`${index}:${waypoint.lat}:${waypoint.lon}`}
+          key={index}
           position={[waypoint.lat, waypoint.lon]}
           draggable={!isLoading}
           icon={markerIcon(index, waypoints.length, hoveredWaypointIndex === index)}
