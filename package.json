@@ -9,9 +9,9 @@
   },
   "scripts": {
     "build": "npm run build:mcp && next build",
-    "build:mcp": "tsc -p tsconfig.mcp.json",
-    "dev": "npm run build:mcp && next dev",
-    "dev:mcp": "tsx src/server.ts",
+    "build:mcp": "tsup src/mcp/server.ts --format esm --out-dir dist --clean --tsconfig tsconfig.mcp.json",
+    "dev": "next dev",
+    "dev:mcp": "tsx src/mcp/server.ts",
     "start": "next start",
     "start:mcp": "node dist/server.js",
     "test": "vitest run",
