@@ -1,0 +1,144 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ItineraryIntent, RoutedLeg } from "../src/core/types";
+
+vi.mock("../src/core/interpret", () => ({ interpretPrompt: vi.fn() }));
+vi.mock("../src/core/geocode", () => ({ resolveLocation: vi.fn() }));
+vi.mock("../src/core/multiday", () => ({ planMultiDayItinerary: vi.fn() }));
+vi.mock("../src/core/routing", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/core/routing")>();
+  return { ...actual, fetchRoute: vi.fn() };
+});
+
+import { resolveLocation } from "../src/core/geocode";
+import { interpretPrompt } from "../src/core/interpret";
+import { planMultiDayItinerary } from "../src/core/multiday";
+import { generateItinerary, rebuildItinerary } from "../src/core/planner";
+import { fetchRoute } from "../src/core/routing";
+
+const env = { OPENROUTESERVICE_API_KEY: "ors-key" } as NodeJS.ProcessEnv;
+
+function intentFixture(overrides: Partial<ItineraryIntent> = {}): ItineraryIntent {
+  return {
+    mode: "single_day",
+    activity: "running",
+    request: "8 km running loop from Chamonix",
+    start: "Chamonix",
+    loop: true,
+    distanceKm: 8,
+    ...overrides
+  };
+}
+
+const leg: RoutedLeg = {
+  points: [
+    { lat: 45.92, lon: 6.87, ele: 1000 },
+    { lat: 45.93, lon: 6.88, ele: 1050 }
+  ],
+  distanceKm: 8.4,
+  ascentM: 220,
+  descentM: 210
+};
+
+beforeEach(() => {
+  vi.mocked(interpretPrompt).mockReset().mockResolvedValue(intentFixture());
+  vi.mocked(resolveLocation).mockReset().mockResolvedValue({ lat: 45.92, lon: 6.87 });
+  vi.mocked(fetchRoute).mockReset().mockResolvedValue(leg);
+  vi.mocked(planMultiDayItinerary).mockReset();
+});
+
+describe("generateItinerary", () => {
+  it("builds a named loop itinerary for a running prompt", async () => {
+    const result = await generateItinerary({ prompt: "8 km running loop from Chamonix", env });
+
+    expect(result.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(result.name).toBe("Run 8 km loop from Chamonix");
+    expect(result.activity).toBe("running");
+    expect(result.stats).toEqual({
+      distanceKm: 8.4,
+      elevationGainM: 220,
+      elevationLossM: 210,
+      source: "openrouteservice"
+    });
+    expect(result.waypoints[0].name).toBe("Start");
+    expect(result.waypoints.at(-1)?.name).toBe("Finish");
+    expect(result.gpx).toContain("<type>running</type>");
+
+    const [coords, activity] = vi.mocked(fetchRoute).mock.calls[0];
+    expect(coords).toHaveLength(5); // start + 3 bearing points + start
+    expect(activity).toBe("running");
+  });
+
+  it("routes point-to-point when the intent has an end and no loop", async () => {
+    vi.mocked(interpretPrompt).mockResolvedValue(
+      intentFixture({ loop: false, end: "Argentiere", distanceKm: undefined, activity: "hiking" })
+    );
+
+    const result = await generateItinerary({ prompt: "hike Chamonix to Argentiere", env });
+
+    expect(result.name).toBe("Hike from Chamonix to Argentiere");
+    const [coords] = vi.mocked(fetchRoute).mock.calls[0];
+    expect(coords).toHaveLength(2);
+  });
+
+  it("lets an explicit activity override the model's detection", async () => {
+    const result = await generateItinerary({ prompt: "loop from Chamonix", activity: "hiking", env });
+    expect(result.activity).toBe("hiking");
+    expect(vi.mocked(fetchRoute).mock.calls[0][1]).toBe("hiking");
+  });
+
+  it("delegates multi-day intents to the multi-day planner", async () => {
+    const multiDayIntent = intentFixture({ mode: "multi_day", days: 3, region: "Mercantour" });
+    vi.mocked(interpretPrompt).mockResolvedValue(multiDayIntent);
+    const sentinel = { id: "multi" } as Awaited<ReturnType<typeof planMultiDayItinerary>>;
+    vi.mocked(planMultiDayItinerary).mockResolvedValue(sentinel);
+
+    const result = await generateItinerary({ prompt: "3 days in Mercantour", env });
+
+    expect(result).toBe(sentinel);
+    expect(planMultiDayItinerary).toHaveBeenCalledWith(multiDayIntent, env);
+    expect(fetchRoute).not.toHaveBeenCalled();
+  });
+
+  it("fails without a start location", async () => {
+    vi.mocked(interpretPrompt).mockResolvedValue(
+      intentFixture({ start: undefined, region: undefined })
+    );
+    await expect(generateItinerary({ prompt: "a nice loop", env })).rejects.toThrow(
+      /start location/
+    );
+  });
+
+  it("fails without an OpenRouteService key", async () => {
+    await expect(
+      generateItinerary({ prompt: "loop", env: {} as NodeJS.ProcessEnv })
+    ).rejects.toThrow(/OPENROUTESERVICE_API_KEY/);
+  });
+});
+
+describe("rebuildItinerary", () => {
+  const waypoints = [
+    { lat: 45.92, lon: 6.87, name: "Start" },
+    { lat: 45.94, lon: 6.9, name: "Custom point" },
+    { lat: 45.92, lon: 6.87, name: "Finish" }
+  ];
+
+  it("reroutes through the edited waypoints and preserves their names", async () => {
+    const result = await rebuildItinerary({
+      name: "My edited loop",
+      activity: "hiking",
+      waypoints,
+      env
+    });
+
+    expect(vi.mocked(fetchRoute).mock.calls[0][0]).toEqual(waypoints);
+    expect(result.waypoints).toEqual(waypoints);
+    expect(result.stats.source).toBe("openrouteservice (edited)");
+    expect(result.name).toBe("My edited loop");
+  });
+
+  it("requires at least two waypoints", async () => {
+    await expect(
+      rebuildItinerary({ name: "x", activity: "hiking", waypoints: [waypoints[0]], env })
+    ).rejects.toThrow(/two waypoints/);
+  });
+});
