@@ -1,4 +1,4 @@
-import type { Coordinate, TrackPoint } from "./types.js";
+import type { Coordinate, TrackPoint } from "./types";
 
 const EARTH_RADIUS_KM = 6371;
 
@@ -83,7 +83,7 @@ export function slugify(value: string): string {
     value
       .toLowerCase()
       .normalize("NFKD")
-      .replace(/[̀-ͯ]/g, "")
+      .replace(/[\u0300-\u036f]/g, "")
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 80) || "itinerary"
