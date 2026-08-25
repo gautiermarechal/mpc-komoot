@@ -14,6 +14,7 @@
     "dev:mcp": "tsx src/server.ts",
     "start": "next start",
     "start:mcp": "node dist/server.js",
+    "test": "vitest run",
     "typecheck": "tsc -p tsconfig.mcp.json --noEmit"
   },
   "dependencies": {
@@ -35,8 +36,10 @@
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "tailwindcss": "^4.3.2",
+    "tsup": "^8.5.1",
     "tsx": "^4.19.3",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "vitest": "^4.1.11"
   },
   "engines": {
     "node": ">=20"
