@@ -24,8 +24,12 @@ export default function ElevationChart({
   const height = 140;
   const padding = 16;
   const maxDistance = samples[samples.length - 1].distanceKm || 1;
-  const minEle = Math.min(...samples.map((sample) => sample.ele));
-  const maxEle = Math.max(...samples.map((sample) => sample.ele));
+  let minEle = samples[0].ele;
+  let maxEle = samples[0].ele;
+  for (const sample of samples) {
+    if (sample.ele < minEle) minEle = sample.ele;
+    if (sample.ele > maxEle) maxEle = sample.ele;
+  }
   const range = Math.max(1, maxEle - minEle);
   const color = activity === "running" ? "var(--accent-run)" : "var(--accent)";
 
