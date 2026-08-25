@@ -1,220 +1,211 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { DragEvent, FormEvent, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import ElevationChart from "../components/ElevationChart";
+import SavedItineraries from "../components/SavedItineraries";
+import WaypointList from "../components/WaypointList";
+import { slugify } from "../src/core/geo";
+import type {
+  Activity,
+  ItinerarySummary,
+  SavedItinerary,
+  TrackPoint,
+  Waypoint
+} from "../src/core/types";
 
 const RouteMap = dynamic(() => import("../components/RouteMap"), {
   ssr: false,
-  loading: () => <div className="map-placeholder">Loading map</div>
+  loading: () => (
+    <div className="flex h-full items-center justify-center text-sm text-[var(--muted)]">
+      Loading map…
+    </div>
+  )
 });
 
-type TrackPoint = {
-  lat: number;
-  lon: number;
-  ele?: number;
-};
-
-type Waypoint = TrackPoint & {
-  name: string;
-};
-
-type ItineraryStats = {
-  distanceKm?: number;
-  elevationGainM?: number;
-  elevationLossM?: number;
-  source?: string;
-};
-
-type NearbyPlace = {
-  id: string;
-  name: string;
-  type: "refuge" | "camping";
-  lat: number;
-  lon: number;
-  tags: Record<string, string>;
-};
-
-type ItineraryResult = {
-  name: string;
-  filePath: string;
-  downloadFileName: string;
-  gpx: string;
-  message: string;
-  stats: ItineraryStats;
-  nearbyPlaces: NearbyPlace[];
-  points: TrackPoint[];
-  waypoints: Waypoint[];
-  modelName?: string;
-};
-
-const defaultPrompt = "Create an 8 km loop hike from 45.9237,6.8694 with viewpoints";
-const fallbackModelName = "OpenRouteService foot-hiking";
+type LoadingState = "idle" | "generating" | "rerouting" | "saving";
+type ActivityChoice = "auto" | Activity;
 
 export default function Home() {
-  const [prompt, setPrompt] = useState(defaultPrompt);
-  const [result, setResult] = useState<ItineraryResult | null>(null);
-  const [editableWaypoints, setEditableWaypoints] = useState<Waypoint[]>([]);
-  const [newWaypoint, setNewWaypoint] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [activityChoice, setActivityChoice] = useState<ActivityChoice>("auto");
+  const [current, setCurrent] = useState<SavedItinerary | null>(null);
+  const [waypoints, setWaypoints] = useState<Waypoint[]>([]);
+  const [saved, setSaved] = useState<ItinerarySummary[]>([]);
+  const [savedCurrentId, setSavedCurrentId] = useState<string | null>(null);
   const [hoverPoint, setHoverPoint] = useState<TrackPoint | null>(null);
   const [hoveredWaypointIndex, setHoveredWaypointIndex] = useState<number | null>(null);
+  const [loading, setLoading] = useState<LoadingState>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [loadingState, setLoadingState] = useState<"idle" | "generating" | "rerouting">("idle");
-  const rerouteTimeoutRef = useRef<number | undefined>(undefined);
+  const rerouteTimer = useRef<number | undefined>(undefined);
 
-  const isLoading = loadingState !== "idle";
-  const modelName = result?.modelName ?? fallbackModelName;
+  const isBusy = loading !== "idle";
+
+  const refreshSaved = useCallback(async () => {
+    try {
+      const response = await fetch("/api/itineraries");
+      const payload = (await response.json()) as { itineraries?: ItinerarySummary[] };
+      setSaved(payload.itineraries ?? []);
+    } catch {
+      // Listing failures are non-fatal; the panel just keeps its last state.
+    }
+  }, []);
 
   useEffect(() => {
-    if (result) setEditableWaypoints(result.waypoints);
-  }, [result]);
+    void refreshSaved();
+  }, [refreshSaved]);
 
   useEffect(() => {
     return () => {
-      if (rerouteTimeoutRef.current !== undefined) window.clearTimeout(rerouteTimeoutRef.current);
+      if (rerouteTimer.current !== undefined) window.clearTimeout(rerouteTimer.current);
     };
   }, []);
 
-  const summary = useMemo(() => {
-    if (!result) return null;
-    return result.message
-      .split("\n")
-      .filter((line) => line && !line.startsWith("Created GPX:") && !/^Distance:|^Ascent:|^Descent:|^Source:/i.test(line));
-  }, [result]);
+  function applyItinerary(record: SavedItinerary) {
+    setCurrent(record);
+    setWaypoints(record.waypoints);
+    setHoverPoint(null);
+    setHoveredWaypointIndex(null);
+  }
 
-  async function submitPrompt(event: FormEvent<HTMLFormElement>) {
+  async function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setLoadingState("generating");
+    setLoading("generating");
     setError(null);
-
     try {
       const response = await fetch("/api/itinerary", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt })
+        body: JSON.stringify({
+          prompt,
+          activity: activityChoice === "auto" ? undefined : activityChoice
+        })
       });
-      const payload = (await response.json()) as ItineraryResult | { error?: string };
-
-      if (!response.ok) {
-        throw new Error("error" in payload && payload.error ? payload.error : "Could not create that itinerary.");
-      }
-
-      setResult(payload as ItineraryResult);
-      setHoverPoint(null);
-      setHoveredWaypointIndex(null);
+      const payload = (await response.json()) as SavedItinerary & { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Could not create the itinerary.");
+      applyItinerary(payload);
+      setSavedCurrentId(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not create that itinerary.");
+      setError(caught instanceof Error ? caught.message : "Could not create the itinerary.");
     } finally {
-      setLoadingState("idle");
+      setLoading("idle");
     }
   }
 
-  async function rebuildRoute(nextWaypoints = editableWaypoints) {
-    if (!result) return;
-    if (nextWaypoints.length < 2) {
-      setError("At least two waypoints are needed to rebuild the route.");
-      return;
-    }
-
-    setLoadingState("rerouting");
-    setError(null);
-
-    try {
-      const response = await fetch("/api/itinerary", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ route: result, waypoints: nextWaypoints })
-      });
-      const payload = (await response.json()) as ItineraryResult | { error?: string };
-
-      if (!response.ok) {
-        throw new Error("error" in payload && payload.error ? payload.error : "Could not recalculate the itinerary.");
+  const reroute = useCallback(
+    async (nextWaypoints: Waypoint[]) => {
+      if (!current || nextWaypoints.length < 2) return;
+      setLoading("rerouting");
+      setError(null);
+      try {
+        const response = await fetch("/api/itinerary/reroute", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: current.name,
+            activity: current.activity,
+            waypoints: nextWaypoints,
+            prompt: current.prompt
+          })
+        });
+        const payload = (await response.json()) as SavedItinerary & { error?: string };
+        if (!response.ok) throw new Error(payload.error ?? "Could not recalculate the route.");
+        applyItinerary(payload);
+        setSavedCurrentId(null);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : "Could not recalculate the route.");
+      } finally {
+        setLoading("idle");
       }
+    },
+    [current]
+  );
 
-      setResult(payload as ItineraryResult);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not recalculate the itinerary.");
-    } finally {
-      setLoadingState("idle");
-    }
-  }
-
-  function updateWaypoints(nextWaypoints: Waypoint[], shouldReroute = true) {
-    setEditableWaypoints(nextWaypoints);
-    if (shouldReroute) scheduleReroute(nextWaypoints);
-  }
-
-  function scheduleReroute(nextWaypoints: Waypoint[]) {
-    if (!result || nextWaypoints.length < 2) return;
-    if (rerouteTimeoutRef.current !== undefined) window.clearTimeout(rerouteTimeoutRef.current);
-    rerouteTimeoutRef.current = window.setTimeout(() => {
-      void rebuildRoute(nextWaypoints);
-    }, 700);
-  }
-
-  function addWaypointFromInput() {
-    const parsed = parseCoordinateInput(newWaypoint);
-    if (!parsed) {
-      setError("Add a waypoint as coordinates like 44.05747,7.45188. Place-name search comes next.");
-      return;
-    }
-
-    updateWaypoints([...editableWaypoints, parsed]);
-    setNewWaypoint("");
-    setError(null);
+  function updateWaypoints(nextWaypoints: Waypoint[]) {
+    setWaypoints(nextWaypoints);
+    if (rerouteTimer.current !== undefined) window.clearTimeout(rerouteTimer.current);
+    rerouteTimer.current = window.setTimeout(() => {
+      void reroute(nextWaypoints);
+    }, 600);
   }
 
   function addWaypointFromMap(point: TrackPoint) {
-    if (!result) return;
-
-    const waypoint = {
-      ...point,
-      name: `Map point ${editableWaypoints.length + 1}`
-    };
+    if (!current) return;
+    const insert: Waypoint = { ...point, name: `Point ${waypoints.length + 1}` };
     const nextWaypoints =
-      editableWaypoints.length < 2
-        ? [...editableWaypoints, waypoint]
-        : [...editableWaypoints.slice(0, -1), waypoint, editableWaypoints[editableWaypoints.length - 1]];
+      waypoints.length < 2
+        ? [...waypoints, insert]
+        : [...waypoints.slice(0, -1), insert, waypoints[waypoints.length - 1]];
     updateWaypoints(nextWaypoints);
   }
 
-  function moveWaypoint(index: number, direction: -1 | 1) {
-    const nextIndex = index + direction;
-    if (nextIndex < 0 || nextIndex >= editableWaypoints.length) return;
-    const next = [...editableWaypoints];
-    [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
-    updateWaypoints(next);
+  function moveWaypoint(index: number, point: TrackPoint) {
+    updateWaypoints(
+      waypoints.map((waypoint, waypointIndex) =>
+        waypointIndex === index
+          ? { ...waypoint, lat: point.lat, lon: point.lon, ele: point.ele }
+          : waypoint
+      )
+    );
   }
 
   function removeWaypoint(index: number) {
-    const next = editableWaypoints.filter((_, currentIndex) => currentIndex !== index);
-    updateWaypoints(next);
+    if (waypoints.length <= 2) return;
+    updateWaypoints(waypoints.filter((_, waypointIndex) => waypointIndex !== index));
   }
 
-  function reorderWaypoint(fromIndex: number, toIndex: number) {
-    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
-    const next = [...editableWaypoints];
-    const [moved] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, moved);
-    updateWaypoints(next);
+  async function handleSave() {
+    if (!current) return;
+    setLoading("saving");
+    setError(null);
+    try {
+      const response = await fetch("/api/itineraries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...current, waypoints })
+      });
+      const payload = (await response.json()) as { id?: string; error?: string };
+      if (!response.ok || !payload.id) throw new Error(payload.error ?? "Could not save.");
+      setSavedCurrentId(payload.id);
+      await refreshSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save.");
+    } finally {
+      setLoading("idle");
+    }
   }
 
-  function moveWaypointOnMap(index: number, point: TrackPoint) {
-    const waypoint = editableWaypoints[index];
-    if (!waypoint) return;
-    const next = editableWaypoints.map((current, currentIndex) =>
-      currentIndex === index ? { ...current, lat: point.lat, lon: point.lon, ele: point.ele } : current
-    );
-    updateWaypoints(next);
+  async function handleLoadSaved(id: string) {
+    setError(null);
+    try {
+      const response = await fetch(`/api/itineraries/${id}`);
+      const payload = (await response.json()) as SavedItinerary & { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Could not load the itinerary.");
+      applyItinerary(payload);
+      setSavedCurrentId(payload.id);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load the itinerary.");
+    }
+  }
+
+  async function handleDeleteSaved(id: string) {
+    setError(null);
+    try {
+      await fetch(`/api/itineraries/${id}`, { method: "DELETE" });
+      if (savedCurrentId === id) setSavedCurrentId(null);
+      await refreshSaved();
+    } catch {
+      setError("Could not delete the itinerary.");
+    }
   }
 
   function downloadGpx() {
-    if (!result) return;
-
-    const blob = new Blob([result.gpx], { type: "application/gpx+xml" });
+    if (!current) return;
+    const blob = new Blob([current.gpx], { type: "application/gpx+xml" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = result.downloadFileName;
+    link.download = `${slugify(current.name)}.gpx`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -222,371 +213,203 @@ export default function Home() {
   }
 
   return (
-    <main className="min-h-screen bg-[var(--background)] md:pl-[420px]">
-      <section
-        className="relative z-20 flex min-h-screen flex-col gap-7 border-r border-[var(--line)] bg-[var(--panel)] p-6 shadow-[var(--shadow)] md:fixed md:inset-y-0 md:left-0 md:w-[420px] md:overflow-y-auto md:p-8"
-        aria-label="Hiking GPX prompt"
-      >
-        <div className="brand-row">
-          <span className="brand-mark" aria-hidden="true" />
-          <div>
-            <h1>Hiking GPX Planner</h1>
-            <p>Natural-language hiking prompts become Komoot-ready GPX files.</p>
-          </div>
-        </div>
+    <main className="flex h-screen overflow-hidden">
+      <aside className="flex w-[400px] shrink-0 flex-col gap-6 overflow-y-auto border-r border-[var(--line)] bg-[var(--panel)] p-6">
+        <header>
+          <h1 className="text-2xl font-bold">Trace</h1>
+          <p className="mt-1 text-sm text-[var(--muted)]">
+            Describe a hike or a run. Get an editable route with elevation and GPX export.
+          </p>
+        </header>
 
-        <form className="prompt-form" onSubmit={submitPrompt}>
-          <label htmlFor="prompt">Hike prompt</label>
+        <form className="flex flex-col gap-3" onSubmit={handleGenerate}>
           <textarea
-            id="prompt"
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            placeholder="Create a 12 km loop hike from 45.9237,6.8694 with viewpoints"
-            rows={5}
+            placeholder="A 12 km trail run loop from Chamonix with a big climb…"
+            rows={4}
+            className="resize-none rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] px-3 py-2.5 text-sm outline-none placeholder:text-[var(--muted)] focus:border-[var(--accent)]"
           />
-          <button type="submit" disabled={isLoading || prompt.trim().length < 5}>
-            {loadingState === "generating" ? "Model thinking..." : loadingState === "rerouting" ? "Rerouting..." : "Create GPX"}
+          <ActivityToggle value={activityChoice} disabled={isBusy} onChange={setActivityChoice} />
+          <button
+            type="submit"
+            disabled={isBusy || prompt.trim().length < 5}
+            className="rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[#08110d] transition hover:brightness-110 disabled:opacity-40"
+          >
+            {loading === "generating"
+              ? "Generating…"
+              : loading === "rerouting"
+                ? "Rerouting…"
+                : "Generate route"}
           </button>
         </form>
 
-        {error ? <div className="status error">{error}</div> : null}
+        {error ? (
+          <p className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_40%,transparent)] bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-sm text-[var(--danger)]">
+            {error}
+          </p>
+        ) : null}
 
-        <div className="result-block" aria-live="polite">
-          {isLoading ? (
-            <div className={`loading-card ${loadingState}`}>
-              <div className="spinner" aria-hidden="true" />
-              <div>
-                <strong>{loadingState === "generating" ? "Model thinking" : "Recalculating route"}</strong>
-                <span>
-                  {loadingState === "generating"
-                    ? `${modelName} is interpreting the prompt and generating the trace.`
-                    : `${modelName} is snapping the edited waypoints back to hiking trails.`}
-                </span>
-              </div>
+        {current ? (
+          <section className="flex flex-col gap-4">
+            <div>
+              <h2 className="text-lg font-semibold">{current.name}</h2>
+              <p className="text-xs text-[var(--muted)]">
+                {current.activity === "running" ? "Run" : "Hike"} · {current.stats.source}
+              </p>
             </div>
-          ) : null}
 
-          {result && !isLoading ? (
-            <>
-              <h2>{result.name}</h2>
-              <div className="stats-grid" aria-label="Route stats">
-                <Stat label="Distance" value={formatKm(result.stats.distanceKm)} />
-                <Stat label="Elevation gain" value={formatMeters(result.stats.elevationGainM)} />
-                <Stat label="Elevation loss" value={formatMeters(result.stats.elevationLossM)} />
-                <Stat label="Source" value={result.stats.source ?? "Unknown"} />
-              </div>
-              <button className="download-button" type="button" onClick={downloadGpx}>
+            <div className="grid grid-cols-3 gap-2">
+              <Stat label="Distance" value={`${current.stats.distanceKm.toFixed(1)} km`} />
+              <Stat
+                label="Gain"
+                value={
+                  current.stats.elevationGainM !== undefined
+                    ? `${Math.round(current.stats.elevationGainM)} m`
+                    : "–"
+                }
+              />
+              <Stat
+                label="Loss"
+                value={
+                  current.stats.elevationLossM !== undefined
+                    ? `${Math.round(current.stats.elevationLossM)} m`
+                    : "–"
+                }
+              />
+            </div>
+
+            {current.days && current.days.length > 0 ? (
+              <ul className="flex list-none flex-col gap-1 p-0 text-xs text-[var(--muted)]">
+                {current.days.map((day) => (
+                  <li key={day.day}>
+                    Day {day.day}: {day.fromName} → {day.toName} ({day.distanceKm.toFixed(1)} km
+                    {day.elevationGainM !== undefined
+                      ? `, ${Math.round(day.elevationGainM)} m D+`
+                      : ""}
+                    )
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isBusy || savedCurrentId === current.id}
+                className="flex-1 rounded-xl border border-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent)] transition hover:bg-[var(--panel-soft)] disabled:opacity-40"
+              >
+                {savedCurrentId === current.id ? "Saved ✓" : loading === "saving" ? "Saving…" : "Save"}
+              </button>
+              <button
+                type="button"
+                onClick={downloadGpx}
+                className="flex-1 rounded-xl border border-[var(--line)] px-4 py-2 text-sm font-semibold transition hover:bg-[var(--panel-soft)]"
+              >
                 Download GPX
               </button>
-              <WaypointEditor
-                waypoints={editableWaypoints}
-                newWaypoint={newWaypoint}
-                onNewWaypointChange={setNewWaypoint}
-                onAddWaypoint={addWaypointFromInput}
-                onMoveWaypoint={moveWaypoint}
-                onReorderWaypoint={reorderWaypoint}
-                onRemoveWaypoint={removeWaypoint}
-                hoveredWaypointIndex={hoveredWaypointIndex}
-                onHoverWaypoint={setHoveredWaypointIndex}
-                onRebuildRoute={() => rebuildRoute()}
-                isLoading={isLoading}
-              />
-              <ElevationProfile points={result.points} hoverPoint={hoverPoint} onHoverPoint={setHoverPoint} />
-              <p className="file-path">{result.filePath}</p>
-              {summary ? (
-                <ul>
-                  {summary.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              ) : null}
-              <NearbyPlacesList places={result.nearbyPlaces} />
-            </>
-          ) : null}
-        </div>
-      </section>
+            </div>
 
-      <section
-        className="map-panel relative min-h-[58vh] min-w-0 md:fixed md:inset-y-0 md:left-[420px] md:right-0 md:min-h-screen"
-        aria-label="Generated route map"
-      >
+            {current.warnings.length > 0 ? (
+              <ul className="flex list-none flex-col gap-1 p-0 text-xs text-[var(--muted)]">
+                {current.warnings.map((warning) => (
+                  <li key={warning}>⚠ {warning}</li>
+                ))}
+              </ul>
+            ) : null}
+
+            <WaypointList
+              waypoints={waypoints}
+              hoveredIndex={hoveredWaypointIndex}
+              disabled={isBusy}
+              onReorder={updateWaypoints}
+              onRemove={removeWaypoint}
+              onHover={setHoveredWaypointIndex}
+            />
+          </section>
+        ) : null}
+
+        <SavedItineraries
+          itineraries={saved}
+          activeId={savedCurrentId}
+          disabled={isBusy}
+          onLoad={handleLoadSaved}
+          onDelete={handleDeleteSaved}
+        />
+      </aside>
+
+      <section className="relative min-w-0 flex-1">
         <RouteMap
-          points={result?.points ?? []}
-          waypoints={editableWaypoints}
-          nearbyPlaces={result?.nearbyPlaces ?? []}
+          points={current?.points ?? []}
+          waypoints={waypoints}
+          activity={current?.activity ?? (activityChoice === "running" ? "running" : "hiking")}
           hoverPoint={hoverPoint}
           hoveredWaypointIndex={hoveredWaypointIndex}
+          isLoading={isBusy}
           onMapClick={addWaypointFromMap}
-          onWaypointMove={moveWaypointOnMap}
+          onWaypointMove={moveWaypoint}
           onWaypointDelete={removeWaypoint}
           onWaypointHover={setHoveredWaypointIndex}
-          isLoading={isLoading}
         />
+        {current ? (
+          <div className="absolute bottom-4 left-4 right-4 z-[1000] md:left-auto md:w-[560px]">
+            <ElevationChart
+              points={current.points}
+              activity={current.activity}
+              hoverPoint={hoverPoint}
+              onHoverPoint={setHoverPoint}
+            />
+          </div>
+        ) : null}
       </section>
     </main>
   );
 }
 
-function WaypointEditor({
-  waypoints,
-  newWaypoint,
-  onNewWaypointChange,
-  onAddWaypoint,
-  onMoveWaypoint,
-  onReorderWaypoint,
-  onRemoveWaypoint,
-  hoveredWaypointIndex,
-  onHoverWaypoint,
-  onRebuildRoute,
-  isLoading
-}: {
-  waypoints: Waypoint[];
-  newWaypoint: string;
-  onNewWaypointChange: (value: string) => void;
-  onAddWaypoint: () => void;
-  onMoveWaypoint: (index: number, direction: -1 | 1) => void;
-  onReorderWaypoint: (fromIndex: number, toIndex: number) => void;
-  onRemoveWaypoint: (index: number) => void;
-  hoveredWaypointIndex: number | null;
-  onHoverWaypoint: (index: number | null) => void;
-  onRebuildRoute: () => void;
-  isLoading: boolean;
-}) {
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
-
-  function handleDrop(event: DragEvent<HTMLLIElement>, toIndex: number) {
-    event.preventDefault();
-    if (dragIndex === null) return;
-    onReorderWaypoint(dragIndex, toIndex);
-    setDragIndex(null);
-  }
-
-  if (waypoints.length === 0) return null;
-
-  return (
-    <div className="waypoint-editor">
-      <div className="section-header">
-        <h3>Waypoints</h3>
-        <button type="button" className="icon-button" onClick={onRebuildRoute} disabled={isLoading || waypoints.length < 2}>
-          Reroute
-        </button>
-      </div>
-      <ol className="waypoint-list">
-        {waypoints.map((waypoint, index) => (
-          <li
-            draggable={!isLoading}
-            key={`${waypoint.name}-${waypoint.lat}-${waypoint.lon}-${index}`}
-            onDragStart={() => setDragIndex(index)}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => handleDrop(event, index)}
-            onDragEnd={() => setDragIndex(null)}
-            onMouseEnter={() => onHoverWaypoint(index)}
-            onMouseLeave={() => onHoverWaypoint(null)}
-            onFocus={() => onHoverWaypoint(index)}
-            onBlur={() => onHoverWaypoint(null)}
-            className={[
-              dragIndex === index ? "dragging" : "",
-              hoveredWaypointIndex === index ? "highlighted" : ""
-            ].filter(Boolean).join(" ") || undefined}
-          >
-            <span className={`waypoint-badge ${index === 0 ? "start" : index === waypoints.length - 1 ? "finish" : ""}`}>
-              {index === 0 ? "A" : index === waypoints.length - 1 ? "B" : index}
-            </span>
-            <div>
-              <strong>{waypoint.name}</strong>
-              <span>
-                {waypoint.lat.toFixed(5)}, {waypoint.lon.toFixed(5)}
-              </span>
-            </div>
-            <div className="waypoint-actions">
-              <button type="button" onClick={() => onMoveWaypoint(index, -1)} disabled={index === 0 || isLoading}>
-                ↑
-              </button>
-              <button type="button" onClick={() => onMoveWaypoint(index, 1)} disabled={index === waypoints.length - 1 || isLoading}>
-                ↓
-              </button>
-              <button type="button" onClick={() => onRemoveWaypoint(index)} disabled={waypoints.length <= 2 || isLoading}>
-                ×
-              </button>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <div className="add-waypoint-row">
-        <input
-          value={newWaypoint}
-          onChange={(event) => onNewWaypointChange(event.target.value)}
-          placeholder="44.05747,7.45188"
-        />
-        <button type="button" onClick={onAddWaypoint} disabled={isLoading}>
-          Add
-        </button>
-      </div>
-      <p className="small-note">Click the map to insert a coordinate waypoint before the finish.</p>
-    </div>
-  );
-}
-
-function ElevationProfile({
-  points,
-  hoverPoint,
-  onHoverPoint
-}: {
-  points: TrackPoint[];
-  hoverPoint: TrackPoint | null;
-  onHoverPoint: (point: TrackPoint | null) => void;
-}) {
-  const samples = useMemo(() => buildElevationSamples(points), [points]);
-  if (samples.length < 2) return null;
-
-  const width = 320;
-  const height = 120;
-  const padding = 12;
-  const maxDistance = samples[samples.length - 1].distanceKm || 1;
-  const elevations = samples.map((sample) => sample.ele);
-  const minEle = Math.min(...elevations);
-  const maxEle = Math.max(...elevations);
-  const eleRange = Math.max(1, maxEle - minEle);
-  const pathData = samples
-    .map((sample, index) => {
-      const x = padding + (sample.distanceKm / maxDistance) * (width - padding * 2);
-      const y = height - padding - ((sample.ele - minEle) / eleRange) * (height - padding * 2);
-      return `${index === 0 ? "M" : "L"} ${x.toFixed(2)} ${y.toFixed(2)}`;
-    })
-    .join(" ");
-  const activeIndex = hoverPoint ? nearestPointIndex(samples, hoverPoint) : undefined;
-  const activeSample = activeIndex !== undefined ? samples[activeIndex] : undefined;
-  const activeX = activeSample ? padding + (activeSample.distanceKm / maxDistance) * (width - padding * 2) : undefined;
-  const activeY = activeSample ? height - padding - ((activeSample.ele - minEle) / eleRange) * (height - padding * 2) : undefined;
-
-  function handleMove(event: MouseEvent<SVGSVGElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const svgX = ((event.clientX - rect.left) / rect.width) * width;
-    const ratio = Math.min(1, Math.max(0, (svgX - padding) / (width - padding * 2)));
-    const targetDistance = ratio * maxDistance;
-    const nearest = samples.reduce((best, sample, index) => {
-      return Math.abs(sample.distanceKm - targetDistance) < Math.abs(samples[best].distanceKm - targetDistance) ? index : best;
-    }, 0);
-    onHoverPoint(samples[nearest]);
-  }
-
-  return (
-    <div className="elevation-card">
-      <div className="section-header">
-        <h3>Elevation</h3>
-        <span>{Math.round(minEle)}-{Math.round(maxEle)} m</span>
-      </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label="Elevation profile"
-        onMouseMove={handleMove}
-        onMouseLeave={() => onHoverPoint(null)}
-      >
-        <path className="elevation-fill" d={`${pathData} L ${width - padding} ${height - padding} L ${padding} ${height - padding} Z`} />
-        <path className="elevation-line" d={pathData} />
-        {activeX !== undefined && activeY !== undefined ? (
-          <>
-            <line className="elevation-cursor" x1={activeX} x2={activeX} y1={padding} y2={height - padding} />
-            <circle className="elevation-dot" cx={activeX} cy={activeY} r="4" />
-          </>
-        ) : null}
-      </svg>
-      {activeSample ? (
-        <p>
-          {activeSample.distanceKm.toFixed(1)} km · {Math.round(activeSample.ele)} m
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-function buildElevationSamples(points: TrackPoint[]): Array<TrackPoint & { distanceKm: number; ele: number }> {
-  const samples = [];
-  let distanceKm = 0;
-  for (let index = 0; index < points.length; index += 1) {
-    if (index > 0) distanceKm += distanceBetween(points[index - 1], points[index]);
-    const elevation = points[index].ele;
-    if (typeof elevation === "number") {
-      samples.push({ ...points[index], distanceKm, ele: elevation });
-    }
-  }
-  return samples;
-}
-
-function nearestPointIndex(samples: TrackPoint[], point: TrackPoint): number {
-  return samples.reduce((best, sample, index) => {
-    const bestDistance = Math.abs(samples[best].lat - point.lat) + Math.abs(samples[best].lon - point.lon);
-    const currentDistance = Math.abs(sample.lat - point.lat) + Math.abs(sample.lon - point.lon);
-    return currentDistance < bestDistance ? index : best;
-  }, 0);
-}
-
-function parseCoordinateInput(value: string): Waypoint | undefined {
-  const match = value.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
-  if (!match) return undefined;
-  const lat = Number(match[1]);
-  const lon = Number(match[2]);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return undefined;
-  return { lat, lon, name: `Waypoint ${lat.toFixed(3)}, ${lon.toFixed(3)}` };
-}
-
-function distanceBetween(a: TrackPoint, b: TrackPoint): number {
-  const radiusKm = 6371;
-  const dLat = toRadians(b.lat - a.lat);
-  const dLon = toRadians(b.lon - a.lon);
-  const lat1 = toRadians(a.lat);
-  const lat2 = toRadians(b.lat);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * radiusKm * Math.asin(Math.sqrt(h));
-}
-
-function toRadians(value: number): number {
-  return (value * Math.PI) / 180;
-}
-
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="stat-item">
-      <span>{label}</span>
-      <strong>{value}</strong>
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] px-3 py-2">
+      <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+        {label}
+      </p>
+      <p className="text-sm font-bold">{value}</p>
     </div>
   );
 }
 
-function NearbyPlacesList({ places }: { places: NearbyPlace[] }) {
-  const refuges = places.filter((place) => place.type === "refuge");
-  const camping = places.filter((place) => place.type === "camping");
+function ActivityToggle({
+  value,
+  disabled,
+  onChange
+}: {
+  value: "auto" | Activity;
+  disabled: boolean;
+  onChange: (value: "auto" | Activity) => void;
+}) {
+  const options: Array<{ key: "auto" | Activity; label: string }> = [
+    { key: "auto", label: "Auto" },
+    { key: "hiking", label: "Hike" },
+    { key: "running", label: "Run" }
+  ];
 
   return (
-    <div className="nearby-section">
-      <h3>Refuges and camping candidates</h3>
-      <p>
-        Found {refuges.length} refuges or shelters and {camping.length} camping candidates from OpenStreetMap near the route.
-      </p>
-      {places.length > 0 ? (
-        <ul className="place-list">
-          {places.slice(0, 12).map((place) => (
-            <li key={place.id}>
-              <span className={`place-dot ${place.type}`} aria-hidden="true" />
-              <div>
-                <strong>{place.name}</strong>
-                <span>{place.type === "refuge" ? "Refuge or shelter" : "Camping candidate"}</span>
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p>No refuge or camping candidates were found near this route.</p>
-      )}
+    <div className="flex rounded-xl border border-[var(--line)] bg-[var(--panel-soft)] p-1">
+      {options.map((option) => (
+        <button
+          key={option.key}
+          type="button"
+          disabled={disabled}
+          onClick={() => onChange(option.key)}
+          className={`flex-1 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+            value === option.key
+              ? "bg-[var(--accent)] text-[#08110d]"
+              : "text-[var(--muted)] hover:text-[var(--text)]"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
     </div>
   );
-}
-
-function formatKm(value: number | undefined): string {
-  return value === undefined ? "n/a" : `${value.toFixed(1)} km`;
-}
-
-function formatMeters(value: number | undefined): string {
-  return value === undefined ? "n/a" : `${Math.round(value)} m`;
 }
