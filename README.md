@@ -88,6 +88,30 @@ npm run build      # MCP bundle + Next.js production build
 node scripts/mcp-smoke.mjs  # stdio smoke check against dist/server.js
 ```
 
+## Deploy the web app
+
+Vercel is the shortest path — it detects Next.js and needs no config file.
+
+```bash
+npm i -g vercel
+vercel login
+vercel --prod
+```
+
+Or import the GitHub repo at [vercel.com/new](https://vercel.com/new) and let every
+push to `main` deploy itself.
+
+Set `OPENROUTESERVICE_API_KEY` in the project's environment variables (plus
+`OPENROUTER_API_KEY` / `OPENROUTER_MODEL` if you want LLM prompt interpretation —
+Ollama is not reachable from a serverless function). Nothing else is required:
+on Vercel the itinerary store falls back to `/tmp/itineraries`.
+
+That fallback is **ephemeral** — saved itineraries survive within one warm
+instance and disappear on a cold start, and separate instances do not see each
+other's routes. For durable saves, either point `ITINERARY_DATA_DIR` at a mounted
+volume on a host that has one (Render, Fly.io, a plain VPS running `npm start`),
+or move `src/core/store.ts` onto a database or object store.
+
 ## Future work
 
 - Push itineraries directly to Garmin Connect / Coros / Strava.

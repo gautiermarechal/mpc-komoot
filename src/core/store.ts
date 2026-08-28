@@ -4,10 +4,11 @@ import process from "node:process";
 import type { ItinerarySummary, SavedItinerary } from "./types";
 
 export function itineraryDataDir(): string {
-  return (
-    process.env.ITINERARY_DATA_DIR ??
-    path.join(process.cwd(), "data", "itineraries")
-  );
+  if (process.env.ITINERARY_DATA_DIR) return process.env.ITINERARY_DATA_DIR;
+  // Serverless hosts ship a read-only filesystem; /tmp is the only writable
+  // path, so saved itineraries there live only for the lifetime of the instance.
+  if (process.env.VERCEL) return path.join("/tmp", "itineraries");
+  return path.join(process.cwd(), "data", "itineraries");
 }
 
 function fileFor(id: string, dataDir: string): string {
