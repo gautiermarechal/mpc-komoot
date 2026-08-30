@@ -29,15 +29,59 @@ describe("interpretPrompt", () => {
 
     expect(String(fetchMock.mock.calls[0][0])).toContain("openrouter.ai");
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
-    expect(body.model).toBe("meta-llama/llama-3.3-70b-instruct:free");
+    expect(body.model).toBe("google/gemma-4-31b-it:free");
     expect(intent.activity).toBe("running");
     expect(intent.start).toBe("Chamonix");
     expect(intent.loop).toBe(true);
   });
 
+  it("tries the next free model when one is no longer free", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => '{"error":{"message":"This model is unavailable for free"}}'
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: intentJson } }] })
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const intent = await interpretPrompt("10 km running loop from Chamonix", {
+      OPENROUTER_API_KEY: "or-key"
+    } as NodeJS.ProcessEnv);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const second = JSON.parse(fetchMock.mock.calls[1][1].body as string);
+    expect(second.model).toBe("z-ai/glm-5.2:free");
+    expect(intent.activity).toBe("running");
+  });
+
+  it("uses only OPENROUTER_MODEL when it is set", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 404, text: async () => "gone" })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ response: intentJson }) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await interpretPrompt("10 km running loop from Chamonix", {
+      OPENROUTER_API_KEY: "or-key",
+      OPENROUTER_MODEL: "my/pinned-model"
+    } as NodeJS.ProcessEnv);
+
+    const first = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(first.model).toBe("my/pinned-model");
+    // No fanning out across the defaults: attempt two is already Ollama.
+    expect(String(fetchMock.mock.calls[1][0])).toContain("11434");
+  });
+
   it("falls back to Ollama when OpenRouter fails", async () => {
     const fetchMock = vi
       .fn()
+      .mockResolvedValueOnce({ ok: false, status: 402, text: async () => "quota" })
+      .mockResolvedValueOnce({ ok: false, status: 402, text: async () => "quota" })
       .mockResolvedValueOnce({ ok: false, status: 402, text: async () => "quota" })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ response: intentJson }) });
     vi.stubGlobal("fetch", fetchMock);
@@ -46,7 +90,8 @@ describe("interpretPrompt", () => {
       OPENROUTER_API_KEY: "or-key"
     } as NodeJS.ProcessEnv);
 
-    expect(String(fetchMock.mock.calls[1][0])).toContain("127.0.0.1:11434");
+    const lastCall = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
+    expect(String(lastCall[0])).toContain("127.0.0.1:11434");
     expect(intent.activity).toBe("running");
   });
 

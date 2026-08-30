@@ -22,8 +22,9 @@ Edit `.env.local`:
 
 1. `OPENROUTESERVICE_API_KEY` — required. Free key at openrouteservice.org.
 2. One free LLM:
-   - `OPENROUTER_API_KEY` (free key at openrouter.ai; default model
-     `meta-llama/llama-3.3-70b-instruct:free`), **or**
+   - `OPENROUTER_API_KEY` (free key at openrouter.ai). Free slugs get retired,
+     so several are tried in order; set `OPENROUTER_MODEL` to pin one instead.
+     **or**
    - a local [Ollama](https://ollama.com) with `ollama pull qwen2.5:7b-instruct`.
 
 Restart the dev server after changing env vars.

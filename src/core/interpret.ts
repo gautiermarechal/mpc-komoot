@@ -1,7 +1,14 @@
 import process from "node:process";
 import type { ItineraryIntent } from "./types";
 
-const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+// Free slugs on OpenRouter come and go — a model that is free today can move
+// behind the paid tier tomorrow and start answering 404. Try them in order and
+// fall through, so one retirement does not take prompt interpretation down.
+const DEFAULT_OPENROUTER_MODELS = [
+  "google/gemma-4-31b-it:free",
+  "z-ai/glm-5.2:free",
+  "minimax/minimax-m3:free"
+];
 const DEFAULT_OLLAMA_MODEL = "qwen2.5:7b-instruct";
 const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 
@@ -59,6 +66,27 @@ export async function interpretPrompt(
 }
 
 async function callOpenRouter(prompt: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+  // An explicit OPENROUTER_MODEL is a deliberate choice: honour it alone.
+  const models = env.OPENROUTER_MODEL
+    ? [env.OPENROUTER_MODEL]
+    : DEFAULT_OPENROUTER_MODELS;
+
+  const failures: string[] = [];
+  for (const model of models) {
+    try {
+      return await callOpenRouterModel(prompt, env, model);
+    } catch (error) {
+      failures.push(`${model}: ${errorMessage(error)}`);
+    }
+  }
+  throw new Error(failures.join("; "));
+}
+
+async function callOpenRouterModel(
+  prompt: string,
+  env: NodeJS.ProcessEnv,
+  model: string
+): Promise<unknown> {
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -66,7 +94,7 @@ async function callOpenRouter(prompt: string, env: NodeJS.ProcessEnv): Promise<u
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      model: env.OPENROUTER_MODEL ?? DEFAULT_OPENROUTER_MODEL,
+      model,
       temperature: 0,
       messages: [
         { role: "system", content: SYSTEM_PROMPT },
