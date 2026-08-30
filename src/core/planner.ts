@@ -215,7 +215,8 @@ function requireOrsKey(env: NodeJS.ProcessEnv, action: string): string {
 // planner measures and adjusts instead of trusting the first shape.
 const LOOP_DISTANCE_TOLERANCE = 0.12;
 const ACCEPTABLE_SNAP_METERS = 1000;
-const MAX_LOOP_ATTEMPTS = 5;
+const MAX_DISTANCE_ATTEMPTS = 4;
+const MAX_SNAP_ATTEMPTS = 2;
 const MIN_RADIUS_SCALE = 0.25;
 const MAX_RADIUS_SCALE = 2.5;
 
@@ -250,39 +251,51 @@ async function routeGeneratedLoop(
   let radiusScale = 1;
   let rotationIndex = 0;
 
-  for (let attempt = 0; attempt < MAX_LOOP_ATTEMPTS; attempt += 1) {
-    const rotation = LOOP_ROTATIONS_DEGREES[rotationIndex];
-    if (rotation === undefined) break;
-
-    const coords = buildLoopWaypoints(start, targetDistanceKm, rotation, radiusScale);
-    let leg: RoutedLeg;
+  const attempt = async (rotation: number, scale: number): Promise<RoutedLeg | undefined> => {
+    const coords = buildLoopWaypoints(start, targetDistanceKm, rotation, scale);
     try {
-      leg = await fetchRoute(coords, activity, apiKey);
+      const leg = await fetchRoute(coords, activity, apiKey);
+      if (!best || loopScore(leg, targetDistanceKm) < loopScore(best.leg, targetDistanceKm)) {
+        best = { coords, leg, rotation };
+      }
+      return leg;
     } catch (error) {
       if (!(error instanceof RoutingError) || error.status !== 404) throw error;
       lastError = error;
+      return undefined;
+    }
+  };
+
+  // Phase one: get the distance right. The radius is the lever here, so hold
+  // the rotation still and only advance it when a shape will not route at all.
+  for (let tries = 0; tries < MAX_DISTANCE_ATTEMPTS; tries += 1) {
+    const rotation = LOOP_ROTATIONS_DEGREES[rotationIndex];
+    if (rotation === undefined) break;
+
+    const leg = await attempt(rotation, radiusScale);
+    if (!leg) {
       rotationIndex += 1;
       continue;
     }
 
-    if (!best || loopScore(leg, targetDistanceKm) < loopScore(best.leg, targetDistanceKm)) {
-      best = { coords, leg, rotation };
-    }
-
     const distanceError = Math.abs(leg.distanceKm - targetDistanceKm) / targetDistanceKm;
-    const snappedFar = (leg.usedRadiusMeters ?? 0) > ACCEPTABLE_SNAP_METERS;
-    if (distanceError <= LOOP_DISTANCE_TOLERANCE && !snappedFar) break;
+    if (distanceError <= LOOP_DISTANCE_TOLERANCE) break;
+    radiusScale = Math.min(
+      MAX_RADIUS_SCALE,
+      Math.max(MIN_RADIUS_SCALE, radiusScale * (targetDistanceKm / leg.distanceKm))
+    );
+  }
 
-    if (distanceError > LOOP_DISTANCE_TOLERANCE) {
-      // Scale toward the target; trail winding is roughly proportional.
-      const correction = targetDistanceKm / leg.distanceKm;
-      radiusScale = Math.min(
-        MAX_RADIUS_SCALE,
-        Math.max(MIN_RADIUS_SCALE, radiusScale * correction)
-      );
-    } else {
-      // Distance is fine, the shape just sits off the trail network.
+  // Phase two: the length is settled but ORS may have dragged a waypoint
+  // kilometres to find a path. Rotating at the settled radius moves the points
+  // onto different terrain while keeping the distance roughly where it landed.
+  if (best && (best.leg.usedRadiusMeters ?? 0) > ACCEPTABLE_SNAP_METERS) {
+    for (let tries = 0; tries < MAX_SNAP_ATTEMPTS; tries += 1) {
       rotationIndex += 1;
+      const rotation = LOOP_ROTATIONS_DEGREES[rotationIndex];
+      if (rotation === undefined) break;
+      const leg = await attempt(rotation, radiusScale);
+      if (leg && (leg.usedRadiusMeters ?? 0) <= ACCEPTABLE_SNAP_METERS) break;
     }
   }
 
