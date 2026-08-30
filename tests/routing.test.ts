@@ -132,6 +132,20 @@ describe("buildLoopWaypoints rotation", () => {
   });
 });
 
+describe("buildLoopWaypoints radius scale", () => {
+  it("scales how far the generated points sit from the start", () => {
+    const start = { lat: 45.9, lon: 6.8 };
+    const base = buildLoopWaypoints(start, 12);
+    const smaller = buildLoopWaypoints(start, 12, 0, 0.5);
+    const bigger = buildLoopWaypoints(start, 12, 0, 1.5);
+
+    const spread = (loop: typeof base) => haversineKm(start, loop[1]);
+    expect(spread(smaller)).toBeLessThan(spread(base));
+    expect(spread(bigger)).toBeGreaterThan(spread(base));
+    expect(spread(smaller)).toBeCloseTo(spread(base) * 0.5, 5);
+  });
+});
+
 describe("resolveLocation", () => {
   it("short-circuits lat,lon strings without any network call", async () => {
     const fetchMock = vi.fn();

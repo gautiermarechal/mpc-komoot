@@ -119,6 +119,51 @@ describe("generateItinerary", () => {
     expect(vi.mocked(fetchRoute)).toHaveBeenCalledTimes(1);
   });
 
+  it("shrinks the loop and re-routes when the first shape overshoots the target", async () => {
+    // Trails wind, so the geometric radius overshoots badly in practice.
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockResolvedValueOnce({ ...leg, distanceKm: 16 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 8.2 });
+
+    const result = await generateItinerary({ prompt: "8 km loop from Chamonix", env });
+
+    expect(vi.mocked(fetchRoute)).toHaveBeenCalledTimes(2);
+    const first = vi.mocked(fetchRoute).mock.calls[0][0];
+    const second = vi.mocked(fetchRoute).mock.calls[1][0];
+    const spread = (c: typeof first) =>
+      Math.hypot(c[1].lat - c[0].lat, c[1].lon - c[0].lon);
+    expect(spread(second)).toBeLessThan(spread(first));
+    expect(result.stats.distanceKm).toBe(8.2);
+  });
+
+  it("keeps the closest attempt when no shape lands inside the tolerance", async () => {
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockResolvedValue({ ...leg, distanceKm: 30 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 30 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 11 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 25 });
+
+    const result = await generateItinerary({ prompt: "8 km loop from Chamonix", env });
+
+    // 11 km is the nearest of the attempts to the 8 km target.
+    expect(result.stats.distanceKm).toBe(11);
+  });
+
+  it("tries another rotation when the distance is fine but snapping is far", async () => {
+    // Chamonix: the shape routes, but ORS had to drag a point 5 km to a path.
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockResolvedValueOnce({ ...leg, distanceKm: 8.1, usedRadiusMeters: 5000 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 8.1 });
+
+    const result = await generateItinerary({ prompt: "8 km loop from Chamonix", env });
+
+    expect(vi.mocked(fetchRoute)).toHaveBeenCalledTimes(2);
+    expect(result.warnings?.some((w) => /snapping radius/i.test(w))).toBe(false);
+  });
+
   it("routes point-to-point when the intent has an end and no loop", async () => {
     vi.mocked(interpretPrompt).mockResolvedValue(
       intentFixture({ loop: false, end: "Argentiere", distanceKm: undefined, activity: "hiking" })

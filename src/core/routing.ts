@@ -87,9 +87,13 @@ export async function fetchRoute(
 export function buildLoopWaypoints(
   start: Coordinate,
   targetDistanceKm: number,
-  rotationDegrees = 0
+  rotationDegrees = 0,
+  radiusScale = 1
 ): Coordinate[] {
-  const radiusKm = Math.max(0.5, targetDistanceKm / 4.8);
+  // 4.8 is the straight-line perimeter of the start-plus-three-bearings shape
+  // in units of the radius. Real trails wind, so the caller rescales from the
+  // distance actually routed rather than trusting the geometry.
+  const radiusKm = Math.max(0.2, (targetDistanceKm / 4.8) * radiusScale);
   const bearings = [45, 135, 225];
   return [
     start,
