@@ -34,6 +34,24 @@ type RouteMapProps = {
 
 const fallbackCenter: [number, number] = [45.9237, 6.8694];
 
+const MAPBOX_TOKEN = process.env.NEXT_PUBLIC_MAPBOX_TOKEN;
+// "outdoors" is Mapbox's trail-and-terrain style — the natural fit for a
+// hiking/running app. Falls back to the free OpenTopoMap tiles used before
+// when no token is configured, so the map still works without one.
+const tileLayer = MAPBOX_TOKEN
+  ? {
+      url: `https://api.mapbox.com/styles/v1/mapbox/outdoors-v12/tiles/{z}/{x}/{y}@2x?access_token=${MAPBOX_TOKEN}`,
+      attribution:
+        '&copy; <a href="https://www.mapbox.com/about/maps/">Mapbox</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      maxZoom: 19
+    }
+  : {
+      url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+      maxZoom: 17
+    };
+
 function markerIcon(index: number, total: number, highlighted: boolean) {
   const label = index === 0 ? "A" : index === total - 1 ? "B" : String(index);
   const role = index === 0 ? "start" : index === total - 1 ? "finish" : "via";
@@ -71,9 +89,9 @@ export default function RouteMap({
       scrollWheelZoom
     >
       <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM | &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)'
-        url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
-        maxZoom={17}
+        attribution={tileLayer.attribution}
+        url={tileLayer.url}
+        maxZoom={tileLayer.maxZoom}
       />
       <FitRoute positions={positions} />
       <MapClickHandler enabled={positions.length > 0 && !isLoading} onMapClick={onMapClick} />

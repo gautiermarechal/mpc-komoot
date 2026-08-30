@@ -26,6 +26,12 @@ Edit `.env.local`:
      so several are tried in order; set `OPENROUTER_MODEL` to pin one instead.
      **or**
    - a local [Ollama](https://ollama.com) with `ollama pull qwen2.5:7b-instruct`.
+3. `NEXT_PUBLIC_MAPBOX_TOKEN` — optional. A free public token gives a nicer
+   trail-and-terrain basemap; unset falls back to OpenTopoMap tiles.
+4. `ADMIN_USERNAME` / `ADMIN_PASSWORD` — optional. Set both to gate the whole
+   app behind a Basic Auth prompt (worth doing before deploying somewhere
+   public, since a visitor otherwise spends your API quota). Leave unset for
+   open access.
 
 Restart the dev server after changing env vars.
 
