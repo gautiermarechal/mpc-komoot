@@ -217,7 +217,9 @@ const LOOP_DISTANCE_TOLERANCE = 0.12;
 const ACCEPTABLE_SNAP_METERS = 1000;
 const MAX_DISTANCE_ATTEMPTS = 4;
 const MAX_SNAP_ATTEMPTS = 2;
-const MIN_RADIUS_SCALE = 0.25;
+// Routing around a massif can return an order of magnitude more distance than
+// the geometry implies, so the correction must be free to shrink that far.
+const MIN_RADIUS_SCALE = 0.05;
 const MAX_RADIUS_SCALE = 2.5;
 
 type LoopAttempt = { coords: Coordinate[]; leg: RoutedLeg; rotation: number };

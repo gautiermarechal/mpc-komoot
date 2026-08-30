@@ -164,6 +164,28 @@ describe("generateItinerary", () => {
     expect(result.warnings?.some((w) => /snapping radius/i.test(w))).toBe(false);
   });
 
+  it("shrinks far enough when the first shape is wildly too long", async () => {
+    // Grindelwald: routing around a massif returned 150 km for a 20 km ask, so
+    // the correction has to be able to drop the radius by an order of magnitude.
+    vi.mocked(interpretPrompt).mockResolvedValue(
+      intentFixture({ distanceKm: 20, activity: "hiking" })
+    );
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockResolvedValueOnce({ ...leg, distanceKm: 150 })
+      .mockResolvedValueOnce({ ...leg, distanceKm: 21 });
+
+    const result = await generateItinerary({ prompt: "20 km loop from Grindelwald", env });
+
+    const first = vi.mocked(fetchRoute).mock.calls[0][0];
+    const second = vi.mocked(fetchRoute).mock.calls[1][0];
+    const spread = (c: typeof first) =>
+      Math.hypot(c[1].lat - c[0].lat, c[1].lon - c[0].lon);
+    // 20/150 is a 0.13 correction; a 0.25 floor would stop well short.
+    expect(spread(second)).toBeLessThan(spread(first) * 0.18);
+    expect(result.stats.distanceKm).toBe(21);
+  });
+
   it("routes point-to-point when the intent has an end and no loop", async () => {
     vi.mocked(interpretPrompt).mockResolvedValue(
       intentFixture({ loop: false, end: "Argentiere", distanceKm: undefined, activity: "hiking" })
