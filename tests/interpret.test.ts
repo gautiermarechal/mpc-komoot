@@ -77,6 +77,69 @@ describe("interpretPrompt", () => {
     expect(String(fetchMock.mock.calls[1][0])).toContain("11434");
   });
 
+  it("retries the model list after a transient 429 across every free model", async () => {
+    const rateLimited = {
+      ok: false,
+      status: 429,
+      text: async () =>
+        '{"error":{"metadata":{"retry_after_seconds":5,"raw":"temporarily rate-limited upstream"}}}'
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(rateLimited)
+      .mockResolvedValueOnce(rateLimited)
+      .mockResolvedValueOnce(rateLimited)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: intentJson } }] })
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    const slept: number[] = [];
+
+    const intent = await interpretPrompt(
+      "10 km running loop from Chamonix",
+      { OPENROUTER_API_KEY: "or-key" } as NodeJS.ProcessEnv,
+      async (ms) => {
+        slept.push(ms);
+      }
+    );
+
+    // Three models throttled, then a second pass that succeeds — no Ollama call.
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(slept).toHaveLength(1);
+    expect(slept[0]).toBeGreaterThan(0);
+    expect(intent.activity).toBe("running");
+  });
+
+  it("does not retry a permanent 404 from a retired model", async () => {
+    const gone = {
+      ok: false,
+      status: 404,
+      text: async () => '{"error":{"message":"This model is unavailable for free"}}'
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(gone)
+      .mockResolvedValueOnce(gone)
+      .mockResolvedValueOnce(gone)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ response: intentJson }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const slept: number[] = [];
+
+    await interpretPrompt(
+      "10 km running loop from Chamonix",
+      { OPENROUTER_API_KEY: "or-key" } as NodeJS.ProcessEnv,
+      async (ms) => {
+        slept.push(ms);
+      }
+    );
+
+    // One pass over the three models, then straight to Ollama. No waiting.
+    expect(slept).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(String(fetchMock.mock.calls[3][0])).toContain("11434");
+  });
+
   it("falls back to Ollama when OpenRouter fails", async () => {
     const fetchMock = vi
       .fn()

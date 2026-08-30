@@ -5,7 +5,12 @@ import { resolveLocation } from "./geocode";
 import { renderGpx } from "./gpx";
 import { interpretPrompt } from "./interpret";
 import { planMultiDayItinerary } from "./multiday";
-import { buildLoopWaypoints, fetchRoute } from "./routing";
+import {
+  LOOP_ROTATIONS_DEGREES,
+  RoutingError,
+  buildLoopWaypoints,
+  fetchRoute
+} from "./routing";
 import type {
   Activity,
   Coordinate,
@@ -95,14 +100,23 @@ async function planSingleDay(
   const loop = intent.loop || !end;
   const targetDistanceKm =
     intent.distanceKm ?? (intent.activity === "running" ? 8 : 12);
-  const coords: Coordinate[] =
-    loop && via.length === 0
-      ? buildLoopWaypoints(start, targetDistanceKm)
-      : loop
-        ? [start, ...via, start]
-        : [start, ...via, end ?? start];
+  const generatedLoop = loop && via.length === 0;
 
-  const leg = await fetchRoute(coords, intent.activity, apiKey);
+  let coords: Coordinate[];
+  let leg: RoutedLeg;
+
+  if (generatedLoop) {
+    ({ coords, leg } = await routeGeneratedLoop(
+      start,
+      targetDistanceKm,
+      intent.activity,
+      apiKey,
+      warnings
+    ));
+  } else {
+    coords = loop ? [start, ...via, start] : [start, ...via, end ?? start];
+    leg = await fetchRoute(coords, intent.activity, apiKey);
+  }
   if (leg.usedRadiusMeters) {
     warnings.push(
       `Needed an expanded ${leg.usedRadiusMeters} m snapping radius to reach a routable path.`
@@ -193,4 +207,39 @@ function requireOrsKey(env: NodeJS.ProcessEnv, action: string): string {
     );
   }
   return apiKey;
+}
+
+/**
+ * A generated loop's intermediate points are ours to choose, so when ORS cannot
+ * snap one to a path — common in high-alpine terrain, where a bearing can land
+ * on a glacier or a cliff — rotate the whole triangle and try again rather than
+ * failing the request. Only 404s are retried: a 401/403/429 is about the key or
+ * the quota and no amount of rotating will help.
+ */
+async function routeGeneratedLoop(
+  start: Coordinate,
+  targetDistanceKm: number,
+  activity: Activity,
+  apiKey: string,
+  warnings: string[]
+): Promise<{ coords: Coordinate[]; leg: RoutedLeg }> {
+  let lastError: unknown;
+
+  for (const rotation of LOOP_ROTATIONS_DEGREES) {
+    const coords = buildLoopWaypoints(start, targetDistanceKm, rotation);
+    try {
+      const leg = await fetchRoute(coords, activity, apiKey);
+      if (rotation !== 0) {
+        warnings.push(
+          `Rotated the loop by ${rotation}° because the first shape had a point with no routable path nearby.`
+        );
+      }
+      return { coords, leg };
+    } catch (error) {
+      if (!(error instanceof RoutingError) || error.status !== 404) throw error;
+      lastError = error;
+    }
+  }
+
+  throw lastError;
 }

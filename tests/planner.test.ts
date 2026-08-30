@@ -13,7 +13,7 @@ import { resolveLocation } from "../src/core/geocode";
 import { interpretPrompt } from "../src/core/interpret";
 import { planMultiDayItinerary } from "../src/core/multiday";
 import { generateItinerary, rebuildItinerary } from "../src/core/planner";
-import { fetchRoute } from "../src/core/routing";
+import { RoutingError, fetchRoute } from "../src/core/routing";
 
 const env = { OPENROUTESERVICE_API_KEY: "ors-key" } as NodeJS.ProcessEnv;
 
@@ -66,6 +66,57 @@ describe("generateItinerary", () => {
     const [coords, activity] = vi.mocked(fetchRoute).mock.calls[0];
     expect(coords).toHaveLength(5); // start + 3 bearing points + start
     expect(activity).toBe("running");
+  });
+
+  it("rotates a generated loop when a waypoint is not routable", async () => {
+    // Reproduces Chamonix: one bearing point sits in terrain with no foot path
+    // within the widest snapping radius, so ORS 404s on the whole request.
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockRejectedValueOnce(
+        new RoutingError(
+          "routing HTTP 404: Could not find routable point within a radius of 5000.0 meters",
+          404
+        )
+      )
+      .mockResolvedValue(leg);
+
+    const result = await generateItinerary({ prompt: "8 km loop from Chamonix", env });
+
+    expect(vi.mocked(fetchRoute)).toHaveBeenCalledTimes(2);
+    const first = vi.mocked(fetchRoute).mock.calls[0][0];
+    const second = vi.mocked(fetchRoute).mock.calls[1][0];
+    expect(second).toHaveLength(first.length);
+    // Same start/finish, genuinely different generated points.
+    expect(second[0]).toEqual(first[0]);
+    expect(second[1]).not.toEqual(first[1]);
+    expect(result.warnings?.some((w) => /rotat/i.test(w))).toBe(true);
+  });
+
+  it("gives up with the routing error when every rotation is unroutable", async () => {
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockRejectedValue(new RoutingError("routing HTTP 404: no routable point", 404));
+
+    await expect(
+      generateItinerary({ prompt: "8 km loop from Chamonix", env })
+    ).rejects.toThrow(/routable/);
+  });
+
+  it("does not rotate when the waypoints came from the user", async () => {
+    vi.mocked(interpretPrompt).mockResolvedValue(
+      intentFixture({ loop: true, viaPoints: ["Le Brevent"] })
+    );
+    vi.mocked(fetchRoute)
+      .mockReset()
+      .mockRejectedValue(new RoutingError("routing HTTP 404: no routable point", 404));
+
+    await expect(
+      generateItinerary({ prompt: "loop via Le Brevent", env })
+    ).rejects.toThrow(/routable/);
+    // User-chosen via points are meaningful; retrying different geometry would
+    // silently route somewhere they did not ask for.
+    expect(vi.mocked(fetchRoute)).toHaveBeenCalledTimes(1);
   });
 
   it("routes point-to-point when the intent has an end and no loop", async () => {

@@ -10,6 +10,44 @@ const DEFAULT_OPENROUTER_MODELS = [
   "minimax/minimax-m3:free"
 ];
 const DEFAULT_OLLAMA_MODEL = "qwen2.5:7b-instruct";
+
+// Free models share an upstream pool that throttles all of them at once, so a
+// 429 is a "come back shortly", not a dead end. Retries stay inside a budget
+// well under the route handler's 60s ceiling — geocoding and routing come next.
+const TRANSIENT_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const MAX_OPENROUTER_PASSES = 3;
+const MAX_RETRY_DELAY_MS = 6000;
+const DEFAULT_RETRY_DELAY_MS = 1500;
+const OPENROUTER_RETRY_BUDGET_MS = 20000;
+
+export type Sleep = (milliseconds: number) => Promise<void>;
+
+const defaultSleep: Sleep = (milliseconds) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+class ProviderError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly retryAfterMs?: number
+  ) {
+    super(message);
+    this.name = "ProviderError";
+  }
+}
+
+/** OpenRouter reports the provider's own backoff hint in the error body. */
+function retryAfterMsFrom(body: string, headerValue?: string | null): number | undefined {
+  const headerSeconds = Number(headerValue);
+  if (Number.isFinite(headerSeconds) && headerSeconds > 0) return headerSeconds * 1000;
+  try {
+    const seconds = JSON.parse(body)?.error?.metadata?.retry_after_seconds;
+    if (typeof seconds === "number" && seconds > 0) return seconds * 1000;
+  } catch {
+    // Body is not always JSON; fall back to the default delay.
+  }
+  return undefined;
+}
 const DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434";
 
 const SYSTEM_PROMPT = `You extract itinerary intent for hiking and running routes. Return ONLY a JSON object, no prose.
@@ -40,13 +78,14 @@ Rules:
 
 export async function interpretPrompt(
   prompt: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  sleep: Sleep = defaultSleep
 ): Promise<ItineraryIntent> {
   const failures: string[] = [];
 
   if (env.OPENROUTER_API_KEY) {
     try {
-      return normalizeIntent(await callOpenRouter(prompt, env), prompt);
+      return normalizeIntent(await callOpenRouter(prompt, env, sleep), prompt);
     } catch (error) {
       failures.push(`OpenRouter: ${errorMessage(error)}`);
     }
@@ -65,21 +104,48 @@ export async function interpretPrompt(
   );
 }
 
-async function callOpenRouter(prompt: string, env: NodeJS.ProcessEnv): Promise<unknown> {
+async function callOpenRouter(
+  prompt: string,
+  env: NodeJS.ProcessEnv,
+  sleep: Sleep
+): Promise<unknown> {
   // An explicit OPENROUTER_MODEL is a deliberate choice: honour it alone.
   const models = env.OPENROUTER_MODEL
     ? [env.OPENROUTER_MODEL]
     : DEFAULT_OPENROUTER_MODELS;
 
   const failures: string[] = [];
-  for (const model of models) {
-    try {
-      return await callOpenRouterModel(prompt, env, model);
-    } catch (error) {
-      failures.push(`${model}: ${errorMessage(error)}`);
+  let spentMs = 0;
+
+  for (let pass = 0; pass < MAX_OPENROUTER_PASSES; pass += 1) {
+    let retryAfterMs: number | undefined;
+
+    for (const model of models) {
+      try {
+        return await callOpenRouterModel(prompt, env, model);
+      } catch (error) {
+        failures.push(`${model}: ${errorMessage(error)}`);
+        if (error instanceof ProviderError && isTransient(error)) {
+          retryAfterMs = Math.max(retryAfterMs ?? 0, error.retryAfterMs ?? DEFAULT_RETRY_DELAY_MS);
+        }
+      }
     }
+
+    // Nothing transient this pass, or no budget left: stop and report.
+    if (retryAfterMs === undefined) break;
+    const delayMs = Math.min(retryAfterMs, MAX_RETRY_DELAY_MS);
+    if (pass === MAX_OPENROUTER_PASSES - 1) break;
+    if (spentMs + delayMs > OPENROUTER_RETRY_BUDGET_MS) break;
+    spentMs += delayMs;
+    await sleep(delayMs);
   }
+
   throw new Error(failures.join("; "));
+}
+
+function isTransient(error: ProviderError): boolean {
+  // A network-level failure has no status; treat it as worth one more look.
+  return error.status === undefined || TRANSIENT_STATUSES.has(error.status);
 }
 
 async function callOpenRouterModel(
@@ -103,7 +169,12 @@ async function callOpenRouterModel(
     })
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}: ${await response.text()}`);
+    const body = await response.text();
+    throw new ProviderError(
+      `HTTP ${response.status}: ${body}`,
+      response.status,
+      retryAfterMsFrom(body, response.headers?.get?.("Retry-After"))
+    );
   }
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;

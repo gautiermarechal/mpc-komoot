@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveLocation } from "../src/core/geocode";
+import { haversineKm } from "../src/core/geo";
 import { buildLoopWaypoints, fetchRoute, orsProfile } from "../src/core/routing";
 
 function okRouteResponse(distanceMeters = 5000) {
@@ -100,6 +101,34 @@ describe("buildLoopWaypoints", () => {
     expect(loop[0]).toEqual(start);
     expect(loop[4]).toEqual(start);
     expect(loop[1]).not.toEqual(start);
+  });
+});
+
+describe("buildLoopWaypoints rotation", () => {
+  it("moves every generated point when the loop is rotated", () => {
+    const start = { lat: 45.9, lon: 6.8 };
+    const base = buildLoopWaypoints(start, 12);
+    const rotated = buildLoopWaypoints(start, 12, 60);
+
+    expect(rotated).toHaveLength(base.length);
+    // Start and finish are pinned; the three generated points must all differ.
+    expect(rotated[0]).toEqual(start);
+    expect(rotated[4]).toEqual(start);
+    for (const index of [1, 2, 3]) {
+      expect(rotated[index]).not.toEqual(base[index]);
+    }
+  });
+
+  it("keeps rotated points the same distance from the start", () => {
+    const start = { lat: 45.9, lon: 6.8 };
+    const base = buildLoopWaypoints(start, 12);
+    const rotated = buildLoopWaypoints(start, 12, 90);
+    for (const index of [1, 2, 3]) {
+      expect(haversineKm(start, rotated[index])).toBeCloseTo(
+        haversineKm(start, base[index]),
+        6
+      );
+    }
   });
 });
 
